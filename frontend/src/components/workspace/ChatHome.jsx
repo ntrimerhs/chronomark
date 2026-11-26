@@ -4,12 +4,10 @@ import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
-  Clock,
   FileText,
   MessageSquare,
   Paperclip,
   Plus,
-  BookOpen,
   Sparkles,
   Square,
   Video,
@@ -21,8 +19,8 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
+import { citationComponents } from '../common/AnswerCitations.jsx'
 import useLibrary from '../../hooks/useLibrary.js'
-import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
 
@@ -109,60 +107,6 @@ function elapsedLabel(seconds) {
 function prettyBytes(bytes) {
   if (!bytes) return '0 MB'
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
-}
-
-const PAGE_RE = /^[\[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
-
-/* A cited moment: the pill carries the clock and the time, and pressing it moves
-   the player. Same shape as a page citation, because it is the same promise. */
-function TimeCitation({ seconds, label, onSeek }) {
-  return (
-    <button type="button" className="citation" title={`Jump to ${label}`} onClick={() => onSeek?.(seconds)}>
-      <Clock size={11} />
-      {label}
-    </button>
-  )
-}
-
-/* The old chat turned every `p. 12` into a pink button that jumped the viewer
-   to that page. That is back: an answer you cannot check is only a guess.
-
-   A recording has the same bargain. The summary cites the picture it is
-   describing as `04:12`, and a summary written in prose carries `[00:04:12]`
-   in the sentence itself, so both the code renderer and the text walker are
-   wired here. With no recording open there is nothing to seek to, and a time
-   stays the text it was. */
-function citationComponents({ onPage, onSeek }) {
-  const renderTime = (seconds, label, index) => (
-    <TimeCitation key={`t-${index}-${seconds}`} seconds={seconds} label={label} onSeek={onSeek} />
-  )
-
-  function Code({ children, className }) {
-    const raw = String(children)
-    const fenced = typeof className === 'string' && className.startsWith('language-')
-    if (!fenced) {
-      const match = PAGE_RE.exec(raw.trim())
-      if (match) {
-        const page = Number(match[1])
-        return (
-          <button type="button" className="citation" onClick={() => onPage?.(page)}>
-            <BookOpen size={11} />
-            Page {page}
-          </button>
-        )
-      }
-      if (onSeek) {
-        const moment = parseTimestamp(raw)
-        if (moment) return renderTime(moment.seconds, moment.label, 'code')
-      }
-    }
-    return <code className={className}>{children}</code>
-  }
-
-  const components = { code: Code }
-  // Only a recording has moments to jump to. In a document a time of day or a
-  // schedule must keep reading as prose.
-  return onSeek ? { ...components, ...textBlockComponents(renderTime) } : components
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
