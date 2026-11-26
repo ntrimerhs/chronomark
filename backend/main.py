@@ -10,6 +10,7 @@ import shutil
 import tempfile
 import time
 import threading
+import unicodedata
 from concurrent.futures import ThreadPoolExecutor
 from fastapi.staticfiles import StaticFiles
 from video_processing import extract_audio
@@ -151,6 +152,88 @@ def _is_chapter_continue(text: str) -> bool:
             "παρακατω",
             "προχώρα",
             "προχωρα",
+        )
+    )
+
+
+# A question about the material as a whole. These used to be answered from
+# whatever retrieval returned for the word "summary": on the 85-page handout that
+# was 35 pages with holes in them (8-21, 25-34, 38-44, 55-63, 73-82 absent), so
+# the answer skipped half the document and still read as complete. The same
+# mistake made "summarize" mean "read the first two pages of chapter one".
+_COVERAGE_PHRASES = (
+    "summarize",
+    "summary",
+    "overview",
+    "entire video",
+    "entire document",
+    "whole video",
+    "whole document",
+    "every chapter",
+    "each chapter",
+    "all chapters",
+    "every section",
+    "each section",
+    "all sections",
+    "chapter by chapter",
+    "section by section",
+    "go through the video",
+    "go through the document",
+    "walk me through",
+    "what is this video about",
+    "περίληψη",
+    "σύνοψη",
+    "συνοψ",
+    "ανάλυσ",
+    "ολόκληρο",
+    "όλο το βίντεο",
+    "όλο το έγγραφο",
+    "όλες τις ενότητες",
+    "όλα τα κεφάλαια",
+    "κάθε κεφάλαιο",
+    "κάθε ενότητα",
+    "ενότητα προς ενότητα",
+    "κεφάλαιο προς κεφάλαιο",
+    "τι λέει το βίντεο",
+    "τι δείχνει",
+)
+
+
+def _fold(text) -> str:
+    """Lowercase, and drop the Greek tonos.
+
+    "συνόψισε" and "συνοψ" are the same request, and so are "περίληψη" and
+    "περιληψη". Matching raw strings made the accented spelling miss every time,
+    which is how "Συνόψισε το κεφάλαιο 3" ended up treated as a narrow question.
+    """
+    decomposed = unicodedata.normalize("NFD", str(text or "").lower())
+    return "".join(mark for mark in decomposed if not unicodedata.combining(mark))
+
+
+_COVERAGE_FOLDED = tuple(_fold(phrase) for phrase in _COVERAGE_PHRASES)
+
+
+def _wants_full_coverage(text: str) -> bool:
+    """True when the question is about the whole material, not one spot in it."""
+    lowered = _fold(text)
+    return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
+
+
+def _names_one_chapter(text: str, chapters: list) -> bool:
+    """A reader who names a chapter wants that chapter, not the whole document.
+
+    Without this, "summarize chapter 3" matched the coverage phrases and returned
+    the entire handout, which is the opposite of what was asked.
+    """
+    lowered = " ".join(_fold(text).split())
+    for chapter in chapters or []:
+        title = " ".join(_fold(chapter.get("title")).split())
+        if title and title in lowered:
+            return True
+    return bool(
+        re.search(
+            r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*\d",
+            lowered,
         )
     )
 
@@ -2930,7 +3013,7 @@ def _ask_impl(req: Question):
 
         _ensure_text_artifacts(current_video_id)
 
-        summary_mode = _is_summary_request(question)
+        summary_mode = _is_summary_request(question) or _wants_full_coverage(question)
         answer_language = _detect_question_language(question)
 
         if summary_mode:
@@ -3112,8 +3195,15 @@ def _ask_impl(req: Question):
         max_response_timestamps = 8  # hard cap so a very long tail of similar scores can't return everything
 
         if summary_mode:
-            # Summaries intentionally cover the whole video; just cap count.
-            top_matches = sorted_results[:max_response_timestamps]
+            # A summary covers the whole recording, so its moments are spread over
+            # the whole timeline. Taking the first eight segments put every pill in
+            # the opening two minutes of a lecture that ran for an hour.
+            span = len(sorted_results)
+            if span <= max_response_timestamps:
+                top_matches = list(sorted_results)
+            else:
+                step = span / max_response_timestamps
+                top_matches = [sorted_results[int(i * step)] for i in range(max_response_timestamps)]
         else:
             # Same score-filtered set used to build the LLM's context, so
             # badges always match what the answer was actually grounded in.
@@ -3249,7 +3339,10 @@ def _ask_impl(req: Question):
                     )
             except Exception as example_error:
                 print(f"[Cite] example matching failed: {example_error}")
-        if not summary_mode and not answer_timestamps:
+        # In summary mode these are the moments the summary is built on: the
+        # gate here used to exclude summaries entirely, so a whole-recording
+        # answer came back with an empty list of moments.
+        if not answer_timestamps:
             for r in top_matches:
                 start = r.payload.get("start")
                 if start is None or start in seen_starts:
@@ -3689,6 +3782,17 @@ def _chapter_index(chapters: list, question: str, history: list) -> int:
     named = which(question)
     if named is not None:
         return named
+
+    # "Κεφάλαιο 3" / "chapter 3" is a number, not a title: the reader counted the
+    # chapters themselves, and the outline's third entry is the one they mean.
+    counted = re.search(
+        r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*(\d{1,2})\b", _fold(question)
+    )
+    if counted:
+        position = int(counted.group(1)) - 1
+        if 0 <= position < len(chapters):
+            return position
+
     lowered = str(question or "").lower()
     if any(
         word in lowered
@@ -4840,7 +4944,12 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
     if not chunks:
         raise HTTPException(status_code=409, detail="This document has no indexed text yet")
 
-    summary_mode = _is_summary_request(question) or _is_chapter_continue(question)
+    # Two different requests land in the same branch: "read me the whole thing"
+    # (coverage) and "the next chapter" (continue). They are not the same answer.
+    # One covers every section of the document in a single reply; the other
+    # starts where the previous one stopped.
+    coverage_mode = _wants_full_coverage(question) and not _is_chapter_continue(question)
+    summary_mode = coverage_mode or _is_chapter_continue(question)
     # The chapter already covered lives in the conversation, not in the request:
     # reading it from there is what makes "continue" start at the next chapter
     # even after a reload.
@@ -4883,7 +4992,11 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
         chapters = _document_chapters_cached(
             req.doc_id, outline, _document_language(document) or "English"
         )
-        if chapters:
+        # "summarize chapter 3" is a chapter request, not a whole-document one.
+        if coverage_mode and chapters and _names_one_chapter(question, chapters):
+            coverage_mode = False
+            print("[Docs] coverage narrowed to the chapter the reader named")
+        if chapters and not coverage_mode:
             position = _chapter_index(chapters, question, history)
             chapter = chapters[position]
             start_page = int(chapter["start_page"])
@@ -4904,9 +5017,10 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
             )
         else:
             selected = whole
+            kind_of_context = "coverage" if coverage_mode else "summary"
             print(
-                f"[Docs] summary context: {len(selected)}/{len(chunks)} chunks, "
-                f"{total_chars} chars"
+                f"[Docs] {kind_of_context} context: {len(selected)}/{len(chunks)} "
+                f"chunks, {total_chars} chars"
             )
     else:
         query_embedding = embed_query(question)
@@ -5007,7 +5121,7 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
 
     marker_stream = None
     try:
-        if summary_mode and not history:
+        if summary_mode and not history and not coverage_mode:
             # The summary written at upload is chapter one of the whole document;
             # it is only the right answer when nothing has been discussed yet.
             cached_summary = _load_cached_summary(req.doc_id)
@@ -5034,6 +5148,7 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
                 transcript_available=transcript_available,
                 chapter_title=chapter_title,
                 next_chapter=plan_next,
+                coverage_mode=coverage_mode,
                 # Streaming: the callback fires per token, so the reader watches
                 # the answer being written instead of waiting for all of it.
                 on_delta=(marker_stream.push if marker_stream else None),
@@ -5082,6 +5197,11 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
             _append_turn(req.doc_id, req.chat_id, question, answer, page_rows)
     except Exception as chat_error:
         print(f"[Chats] could not store turn: {chat_error}")
+
+    if coverage_mode:
+        # The reply already covered the whole document: there is no "next
+        # chapter" to offer, and offering one would say the rest was skipped.
+        plan_next, plan_end = None, True
 
     payload = {
         "source": "document",
