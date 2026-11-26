@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import {
   ArrowUp,
   ChevronLeft,
   ChevronRight,
+  Clock,
   FileText,
   MessageSquare,
   Paperclip,
@@ -21,6 +22,7 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
 import useLibrary from '../../hooks/useLibrary.js'
+import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
 
@@ -111,25 +113,56 @@ function prettyBytes(bytes) {
 
 const PAGE_RE = /^[\[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
 
+/* A cited moment: the pill carries the clock and the time, and pressing it moves
+   the player. Same shape as a page citation, because it is the same promise. */
+function TimeCitation({ seconds, label, onSeek }) {
+  return (
+    <button type="button" className="citation" title={`Jump to ${label}`} onClick={() => onSeek?.(seconds)}>
+      <Clock size={11} />
+      {label}
+    </button>
+  )
+}
+
 /* The old chat turned every `p. 12` into a pink button that jumped the viewer
-   to that page. That is back: an answer you cannot check is only a guess. */
-function citationComponents(onJump) {
+   to that page. That is back: an answer you cannot check is only a guess.
+
+   A recording has the same bargain. The summary cites the picture it is
+   describing as `04:12`, and a summary written in prose carries `[00:04:12]`
+   in the sentence itself, so both the code renderer and the text walker are
+   wired here. With no recording open there is nothing to seek to, and a time
+   stays the text it was. */
+function citationComponents({ onPage, onSeek }) {
+  const renderTime = (seconds, label, index) => (
+    <TimeCitation key={`t-${index}-${seconds}`} seconds={seconds} label={label} onSeek={onSeek} />
+  )
+
   function Code({ children, className }) {
     const raw = String(children)
     const fenced = typeof className === 'string' && className.startsWith('language-')
-    const match = fenced ? null : PAGE_RE.exec(raw.trim())
-    if (match) {
-      const page = Number(match[1])
-      return (
-        <button type="button" className="citation" onClick={() => onJump?.(page)}>
-          <BookOpen size={11} />
-          Page {page}
-        </button>
-      )
+    if (!fenced) {
+      const match = PAGE_RE.exec(raw.trim())
+      if (match) {
+        const page = Number(match[1])
+        return (
+          <button type="button" className="citation" onClick={() => onPage?.(page)}>
+            <BookOpen size={11} />
+            Page {page}
+          </button>
+        )
+      }
+      if (onSeek) {
+        const moment = parseTimestamp(raw)
+        if (moment) return renderTime(moment.seconds, moment.label, 'code')
+      }
     }
     return <code className={className}>{children}</code>
   }
-  return { code: Code }
+
+  const components = { code: Code }
+  // Only a recording has moments to jump to. In a document a time of day or a
+  // schedule must keep reading as prose.
+  return onSeek ? { ...components, ...textBlockComponents(renderTime) } : components
 }
 
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
@@ -197,6 +230,9 @@ export default function ChatHome() {
   const threadRef = useRef(null)
   const splitRef = useRef(null)
   const chatRef = useRef(null)
+  // The player a cited moment seeks. Held here rather than in the analysis pane
+  // because the citation is clicked in the thread, on the other side of the seam.
+  const videoRef = useRef(null)
   /* The thread belongs to the conversation, not to the window. An answer that
      is still being written when the reader clicks another chat has to be found
      again, mid-sentence, when they come back to it. */
@@ -209,6 +245,19 @@ export default function ChatHome() {
     const next = typeof updater === 'function' ? updater(list) : updater
     threadsRef.current.set(key, next)
     setMessages(next)
+  }, [])
+
+  /* A cited moment, in the player. Setting currentTime is the jump; starting
+     playback is what makes it feel like a jump rather than a rewind of a paused
+     picture, and a browser that refuses to start it (no one has pressed play
+     yet) is not an error the reader needs to see. */
+  const seekTo = useCallback((seconds) => {
+    const player = videoRef.current
+    if (!player) return
+    player.currentTime = Math.max(0, Number(seconds) || 0)
+    const started = player.play?.()
+    if (started?.catch) started.catch(() => {})
+    player.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
   }, [])
 
   /* Which thread the window is showing. A stored one wins: it may be an answer
@@ -1019,6 +1068,14 @@ export default function ChatHome() {
     matter?.kind === 'video' && matter.video?.file_key
       ? `${API_BASE_URL}/api/video-stream/${matter.video.file_key}`
       : ''
+  // Built once per file, not once per render: a new component identity remounts
+  // the whole answer, and the citations under the cursor lose their hover state
+  // while the elapsed clock ticks.
+  const canSeek = matter?.kind === 'video'
+  const markdownComponents = useMemo(
+    () => citationComponents({ onPage: setPage, onSeek: canSeek ? seekTo : null }),
+    [canSeek, seekTo],
+  )
 
   return (
     <div className="docs-app dark">
@@ -1135,7 +1192,7 @@ export default function ChatHome() {
                     </div>
                   )
                 ) : videoUrl ? (
-                  <video className="ch-video" src={videoUrl} controls playsInline />
+                  <video className="ch-video" src={videoUrl} controls playsInline ref={videoRef} />
                 ) : (
                   <div className="ch-expired">
                     <strong>The recording is not in the bucket any more</strong>
@@ -1198,7 +1255,7 @@ export default function ChatHome() {
                           <ReactMarkdown
                             remarkPlugins={REMARK_PLUGINS}
                             rehypePlugins={REHYPE_PLUGINS}
-                            components={citationComponents(setPage)}
+                            components={markdownComponents}
                           >
                             {message.text}
                           </ReactMarkdown>
