@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import axios from 'axios'
 import {
   ArrowUp,
@@ -8,7 +8,6 @@ import {
   MessageSquare,
   Paperclip,
   Plus,
-  BookOpen,
   Sparkles,
   Square,
   Video,
@@ -20,6 +19,9 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
+import { citationComponents } from '../common/AnswerCitations.jsx'
+import useAuth from '../../hooks/useAuth.js'
+import { displayNameOf } from '../../lib/supabaseClient.js'
 import useLibrary from '../../hooks/useLibrary.js'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
@@ -109,29 +111,6 @@ function prettyBytes(bytes) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
-const PAGE_RE = /^[\[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
-
-/* The old chat turned every `p. 12` into a pink button that jumped the viewer
-   to that page. That is back: an answer you cannot check is only a guess. */
-function citationComponents(onJump) {
-  function Code({ children, className }) {
-    const raw = String(children)
-    const fenced = typeof className === 'string' && className.startsWith('language-')
-    const match = fenced ? null : PAGE_RE.exec(raw.trim())
-    if (match) {
-      const page = Number(match[1])
-      return (
-        <button type="button" className="citation" onClick={() => onJump?.(page)}>
-          <BookOpen size={11} />
-          Page {page}
-        </button>
-      )
-    }
-    return <code className={className}>{children}</code>
-  }
-  return { code: Code }
-}
-
 const REMARK_PLUGINS = [remarkGfm, remarkMath]
 const REHYPE_PLUGINS = [rehypeKatex]
 
@@ -154,6 +133,16 @@ function turnsFromChat(chat) {
 
 export default function ChatHome() {
   const library = useLibrary()
+  const auth = useAuth()
+  const readerName = displayNameOf(auth.session)
+  const account = auth.session
+    ? {
+        name: readerName || 'Account',
+        email: auth.session.user?.email || '',
+        initials: (readerName || auth.session.user?.email || '?').trim().slice(0, 2),
+        onSignOut: auth.signOut,
+      }
+    : null
 
   const [matter, setMatter] = useState(null)
   const [messages, setMessages] = useState([])
@@ -197,11 +186,17 @@ export default function ChatHome() {
   const threadRef = useRef(null)
   const splitRef = useRef(null)
   const chatRef = useRef(null)
+  // The player a cited moment seeks. Held here rather than in the analysis pane
+  // because the citation is clicked in the thread, on the other side of the seam.
+  const videoRef = useRef(null)
   /* The thread belongs to the conversation, not to the window. An answer that
      is still being written when the reader clicks another chat has to be found
      again, mid-sentence, when they come back to it. */
   const threadsRef = useRef(new Map())
   const threadKeyRef = useRef('draft')
+  // Whether the thread follows the end of the answer while it is being written.
+  // True until the reader scrolls up, and true again when they scroll back down.
+  const pinnedRef = useRef(true)
 
   const commit = useCallback((updater) => {
     const key = threadKeyRef.current
@@ -211,10 +206,26 @@ export default function ChatHome() {
     setMessages(next)
   }, [])
 
+  /* A cited moment, in the player. Setting currentTime is the jump; starting
+     playback is what makes it feel like a jump rather than a rewind of a paused
+     picture, and a browser that refuses to start it (no one has pressed play
+     yet) is not an error the reader needs to see. */
+  const seekTo = useCallback((seconds) => {
+    const player = videoRef.current
+    if (!player) return
+    player.currentTime = Math.max(0, Number(seconds) || 0)
+    const started = player.play?.()
+    if (started?.catch) started.catch(() => {})
+    player.scrollIntoView?.({ behavior: 'smooth', block: 'nearest' })
+  }, [])
+
   /* Which thread the window is showing. A stored one wins: it may be an answer
      the server does not have yet, because it is still arriving. */
   const showThread = useCallback((key, seed) => {
     threadKeyRef.current = key
+    // A thread opens at its end: the reader arrives to read the last thing said,
+    // not wherever the previous conversation happened to be scrolled.
+    pinnedRef.current = true
     const stored = threadsRef.current.get(key)
     if (stored) {
       setMessages(stored)
@@ -241,8 +252,20 @@ export default function ChatHome() {
 
   useEffect(() => {
     const node = threadRef.current
-    if (node) node.scrollTop = node.scrollHeight
+    if (node && pinnedRef.current) node.scrollTop = node.scrollHeight
   }, [messages, busy])
+
+  /* Reading beats following. An answer is written faster than anyone reads it, so
+     the thread follows the end only while the reader is at the end: scrolling up
+     during a streaming answer holds the line where it is instead of yanking it
+     back down on the next token, and scrolling back to the bottom picks the
+     stream up again. */
+  const followEnd = useCallback(() => {
+    const node = threadRef.current
+    if (!node) return
+    const fromBottom = node.scrollHeight - node.scrollTop - node.clientHeight
+    pinnedRef.current = fromBottom < 72
+  }, [])
 
   /* The greeting types itself out on an empty chat, sits for five seconds, is
      erased backwards letter by letter, and starts again. One character changes
@@ -460,11 +483,26 @@ export default function ChatHome() {
           setMatter({ kind: 'video', id: chat.video_id, video: found })
           return
         }
+        // The recording left the library (retention, or a failed stream): the chat
+        // is still the chat, so show it as missing rather than as empty.
+        setMatter({ kind: 'video', id: chat.video_id, missing: true })
+        return
       }
       setMatter(null)
     } catch (error) {
+      const status = error?.response?.status
       console.error('[Chat] could not reopen the file of this chat', error)
-      setMatter(null)
+      // 410 is a file deleted after the retention window, 404 is one whose
+      // metadata is already gone. Neither means the conversation is gone: the
+      // reader keeps their history, and the pane says why the pages are missing
+      // instead of the page pretending nothing was ever uploaded.
+      if ((status === 404 || status === 410) && chat.document_id) {
+        setMatter({ kind: 'document', id: chat.document_id, missing: true })
+      } else if ((status === 404 || status === 410) && chat.video_id) {
+        setMatter({ kind: 'video', id: chat.video_id, missing: true })
+      } else {
+        setMatter(null)
+      }
     }
   }, [])
 
@@ -514,11 +552,18 @@ export default function ChatHome() {
   /* An upload happens inside a conversation: the one that is open, or a new
      one. It never opens a second chat -- the file is bound to the conversation
      that is already there. */
-  const ensureConversation = useCallback(async () => {
-    if (conversationId) return conversationId
+  const ensureConversation = useCallback(async (force = false) => {
+    if (conversationId && !force) return conversationId
     const { data } = await axios.post(`${API_BASE_URL}/api/conversations`, {}, { timeout: 30000 })
     const created = data.chat_id
-    bindThread(created)
+    if (force) {
+      // The chat that was open is not in the store any more. What is on screen
+      // moves to the new id intact: the reader keeps their thread.
+      threadsRef.current.set(created, threadsRef.current.get(threadKeyRef.current) || [])
+      threadKeyRef.current = created
+    } else {
+      bindThread(created)
+    }
     setConversationId(created)
     return created
   }, [bindThread, conversationId])
@@ -805,6 +850,9 @@ export default function ChatHome() {
     const requested = typeof override === 'string' ? override : draft
     const text = requested.trim()
     if (!text || busy) return
+    // A message the reader sends is a message the reader wants to watch: follow
+    // the answer from the start even if the last one had been scrolled up.
+    pinnedRef.current = true
     say('user', text)
     if (typeof override !== 'string') setDraft('')
     startedRef.current = Date.now()
@@ -883,18 +931,38 @@ export default function ChatHome() {
         return
       }
 
-      if (!matter) {
+      if (!matter || matter.missing) {
         // Nothing to read: the model answers the message anyway, so it can
         // respond to what was actually said instead of printing one sentence.
+        // A chat whose file has left the bucket lands here too: the conversation
+        // is still a conversation, and its turn belongs in it, not in a new chat.
         const history = messages.map((message) => ({
           role: message.role,
           content: message.text,
         }))
-        const { data } = await axios.post(
-          `${API_BASE_URL}/api/chat`,
-          { question: text, history, chat_id: chatId },
-          { timeout: 120000, signal: controller.signal },
-        )
+        const sendChat = (chat) =>
+          axios.post(
+            `${API_BASE_URL}/api/chat`,
+            { question: text, history, chat_id: chat },
+            { timeout: 120000, signal: controller.signal },
+          )
+
+        let data
+        try {
+          ;({ data } = await sendChat(chatId))
+        } catch (chatError) {
+          if (chatError?.response?.status !== 404) throw chatError
+          // The conversation is not in the store any more (deleted, or purged
+          // with the account). Left alone, this message and every one after it
+          // would fail the same way, so the thread continues in a new
+          // conversation: said out loud, never by teleporting the reader.
+          const fresh = await ensureConversation(true)
+          ;({ data } = await sendChat(fresh))
+          push(
+            'This conversation is no longer stored, so this answer continues in a new ' +
+              'one, with what you can see here kept.\n\n',
+          )
+        }
         if (data.chat_id && data.chat_id !== chatId) {
           bindThread(data.chat_id)
           setConversationId(data.chat_id)
@@ -1019,6 +1087,14 @@ export default function ChatHome() {
     matter?.kind === 'video' && matter.video?.file_key
       ? `${API_BASE_URL}/api/video-stream/${matter.video.file_key}`
       : ''
+  // Built once per file, not once per render: a new component identity remounts
+  // the whole answer, and the citations under the cursor lose their hover state
+  // while the elapsed clock ticks.
+  const canSeek = matter?.kind === 'video'
+  const markdownComponents = useMemo(
+    () => citationComponents({ onPage: setPage, onSeek: canSeek ? seekTo : null }),
+    [canSeek, seekTo],
+  )
 
   return (
     <div className="docs-app dark">
@@ -1058,6 +1134,7 @@ export default function ChatHome() {
           onPinItem={pinConversation}
           search={{ placeholder: 'Search your library', label: 'Search your library' }}
           emptyText="Nothing analysed yet. Send a file to begin."
+          account={account}
         />
 
         <main
@@ -1092,7 +1169,7 @@ export default function ChatHome() {
                       ? matter.document?.file_name || 'Document'
                       : matter.video?.title || 'Recording'}
                   </span>
-                  {matter.kind === 'document' ? (
+                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url ? (
                     <div className="ch-pager">
                       <button
                         type="button"
@@ -1117,7 +1194,19 @@ export default function ChatHome() {
                   ) : null}
                 </div>
 
-                {matter.kind === 'document' ? (
+                {matter.missing ? (
+                  <div className="ch-expired">
+                    <strong>
+                      {matter.kind === 'document'
+                        ? 'The document is no longer in storage'
+                        : 'The recording is no longer in storage'}
+                    </strong>
+                    <p>
+                      It was deleted after the retention period. The conversation stays, and you
+                      can keep asking about what was already read.
+                    </p>
+                  </div>
+                ) : matter.kind === 'document' ? (
                   fileUrl ? (
                     <iframe
                       key={`${fileUrl}-${page}`}
@@ -1129,13 +1218,13 @@ export default function ChatHome() {
                     <div className="ch-expired">
                       <strong>The uploaded file has been removed</strong>
                       <p>
-                        An upload is kept for three hours. The pages, the questions and this
-                        conversation stay.
+                        The pages stay, and you can keep asking about them. Only the
+                        original file is gone.
                       </p>
                     </div>
                   )
                 ) : videoUrl ? (
-                  <video className="ch-video" src={videoUrl} controls playsInline />
+                  <video className="ch-video" src={videoUrl} controls playsInline ref={videoRef} />
                 ) : (
                   <div className="ch-expired">
                     <strong>The recording is not in the bucket any more</strong>
@@ -1169,6 +1258,7 @@ export default function ChatHome() {
               <div
                 className="ch-thread"
                 ref={threadRef}
+                onScroll={followEnd}
                 key={conversationId || matter?.id || 'empty'}
               >
                 {messages.length === 0 && !busy ? (
@@ -1198,7 +1288,7 @@ export default function ChatHome() {
                           <ReactMarkdown
                             remarkPlugins={REMARK_PLUGINS}
                             rehypePlugins={REHYPE_PLUGINS}
-                            components={citationComponents(setPage)}
+                            components={markdownComponents}
                           >
                             {message.text}
                           </ReactMarkdown>
@@ -1233,7 +1323,7 @@ export default function ChatHome() {
                 ) : null}
               </div>
 
-              {matter ? (
+              {matter && !matter.missing ? (
                 <div className="ch-tools">
                   <button
                     type="button"

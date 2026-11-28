@@ -66,6 +66,10 @@ _DOCUMENT_LONG_TOKENS = 4000
 # is happy to produce it in one turn, so the budget allows a real study document
 # rather than three rounds of continuation.
 _DOCUMENT_SUMMARY_TOKENS = 6000
+# A coverage answer reads the whole document in one reply, so it is the longest
+# thing the app asks for. The old path never needed this: it answered one chapter
+# at a time, which is exactly what made the other pages disappear.
+_DOCUMENT_COVERAGE_TOKENS = 8000
 
 
 def _tidy_document_answer(text: str) -> str:
@@ -554,6 +558,7 @@ def ask_document(
     on_delta=None,
     chapter_title: str | None = None,
     next_chapter: str | None = None,
+    coverage_mode: bool = False,
 ):
     """Answer a question about pages of a document, citing `p. N`.
 
@@ -569,6 +574,27 @@ def ask_document(
             "No document excerpts are available for this question. Answer from "
             "general knowledge, say plainly in one clause that the document does "
             "not cover it, and do not ask the user to paste the text."
+        )
+    elif coverage_mode:
+        # The reader asked about the document as a whole and the whole document is
+        # in front of the model. What this replaces is an answer built from the
+        # pages retrieval happened to return: it looked complete and left most of
+        # the handout unread.
+        style = (
+            "MODE: the reader asked about the whole document, and the whole "
+            "document is in front of you. Walk it from the first section to the "
+            "last, in the document's own order, one heading per section, and leave "
+            "nothing out: every definition, rule, theorem, formula and worked "
+            "example the pages carry. A section that gets one sentence while the "
+            "others get a paragraph reads as skipped, and it is.\n"
+            "- Name each section by what it explains, in the reader's language.\n"
+            "- Every paragraph ends with the page it came from, as `p. N`. At most "
+            "one citation per paragraph, copied from the excerpt label, never "
+            "invented.\n"
+            "- No table of contents in prose, no list of what is coming later, and "
+            "no closing offer to continue: the answer already covers the document.\n"
+            "- Length follows the document, not a word count. A long handout gets a "
+            "long answer; say the same thing twice and the reader stops reading.\n"
         )
     elif summary_mode:
         # What comes next is decided by the document's own outline (see
@@ -639,7 +665,7 @@ def ask_document(
                     "paragraph that offers to continue takes its place. Walking the "
                     "whole document in one reply is a failure of this rule, not "
                     "extra help.\n"
-                    if summary_mode
+                    if summary_mode and not coverage_mode
                     else ""
                 )
             ),
@@ -663,15 +689,18 @@ def ask_document(
     messages.append({"role": "user", "content": text})
 
     if on_delta is not None:
-        return _stream_document_answer(messages, summary_mode, on_delta)
+        return _stream_document_answer(messages, summary_mode, on_delta, coverage_mode)
 
     try:
         # The whole answer, even when the provider stops on the token budget:
         # a document answer that ends mid-sentence is worse than a slow one.
-        raw, truncated = complete_with_continuation(
-            messages,
-            _DOCUMENT_SUMMARY_TOKENS if summary_mode else _DOCUMENT_ANSWER_TOKENS,
-        )
+        if coverage_mode:
+            budget = _DOCUMENT_COVERAGE_TOKENS
+        elif summary_mode:
+            budget = _DOCUMENT_SUMMARY_TOKENS
+        else:
+            budget = _DOCUMENT_ANSWER_TOKENS
+        raw, truncated = complete_with_continuation(messages, budget)
         raw = raw.strip()
     except Exception as error:
         if not client:
@@ -1295,9 +1324,14 @@ def ask_llama(
     return completion.choices[0].message.content.strip()
 
 
-def _stream_document_answer(messages, summary_mode, on_delta):
+def _stream_document_answer(messages, summary_mode, on_delta, coverage_mode=False):
     """Stream the answer; finish it even when the budget cuts it off."""
-    budget = _DOCUMENT_SUMMARY_TOKENS if summary_mode else _DOCUMENT_ANSWER_TOKENS
+    if coverage_mode:
+        budget = _DOCUMENT_COVERAGE_TOKENS
+    elif summary_mode:
+        budget = _DOCUMENT_SUMMARY_TOKENS
+    else:
+        budget = _DOCUMENT_ANSWER_TOKENS
     parts = []
     finish_reason = None
     stream = _create(

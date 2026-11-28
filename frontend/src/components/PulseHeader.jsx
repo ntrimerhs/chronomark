@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState } from 'react'
+﻿import { useEffect, useState } from 'react'
 import CommandPalette from './CommandPalette'
 import AuthDialog from './AuthDialog'
 import useAuth from '../hooks/useAuth'
-import { displayNameOf } from '../lib/supabaseClient'
 import './../styles/pulseHeader.css'
 import './../styles/authDialog.css'
 
@@ -35,22 +34,9 @@ const NAV = [
 const READING_LINE = 160
 
 export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
-  const { session, enabled, signOut } = useAuth()
+  const { session, enabled } = useAuth()
   const [dialog, setDialog] = useState(null)
-  const [menuOpen, setMenuOpen] = useState(false)
   const [current, setCurrent] = useState('platform')
-  const accountRef = useRef(null)
-
-  useEffect(() => {
-    if (!menuOpen) return undefined
-    const onDown = (event) => {
-      if (accountRef.current && !accountRef.current.contains(event.target)) {
-        setMenuOpen(false)
-      }
-    }
-    document.addEventListener('mousedown', onDown)
-    return () => document.removeEventListener('mousedown', onDown)
-  }, [menuOpen])
 
   /* The pills follow the page, not the click: the section whose heading last
      passed the reading line is the one lit. #root is the app's scroll container,
@@ -92,9 +78,6 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     target.scrollIntoView({ behavior: reduce ? 'auto' : 'smooth', block: 'start' })
   }
-
-  const name = displayNameOf(session)
-  const initials = (name || session?.user?.email || '?').slice(0, 2)
 
   return (
     <>
@@ -143,36 +126,9 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
               </button>
             )}
 
-            {session && (
-              <div className="ph-account" ref={accountRef}>
-                <button
-                  type="button"
-                  className="ph-account-button"
-                  onClick={() => setMenuOpen((open) => !open)}
-                  aria-expanded={menuOpen}
-                  aria-haspopup="menu"
-                >
-                  <span className="ph-account-initials">{initials}</span>
-                  <span className="ph-account-name">{name}</span>
-                </button>
-
-                {menuOpen && (
-                  <div className="ph-account-menu" role="menu">
-                    <div className="ph-account-email">{session.user.email}</div>
-                    <button
-                      type="button"
-                      role="menuitem"
-                      onClick={() => {
-                        setMenuOpen(false)
-                        signOut()
-                      }}
-                    >
-                      Sign out
-                    </button>
-                  </div>
-                )}
-              </div>
-            )}
+            {/* No account chip up here. A name and a way out belong next to the
+                work, at the foot of the sidebar in the workspaces, not floating
+                over a landing page that is about the product. */}
 
             <a className="ph-start" href={session ? '/workspaces' : '/register'}>
               <span>{session ? 'Workspaces' : 'Get Started'}</span>
@@ -191,3 +147,4 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     </>
   )
 }
+
