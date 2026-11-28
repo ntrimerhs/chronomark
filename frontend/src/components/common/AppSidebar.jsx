@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from 'react'
-import { MoreHorizontal, PanelLeft, Pin, Plus, Search, Trash2 } from 'lucide-react'
+import { MoreHorizontal, LogOut, PanelLeft, Pin, Plus, Search, Trash2 } from 'lucide-react'
 import '../../styles/documentsReference.css'
 
 /* The one sidebar, for every workspace.
@@ -59,6 +59,9 @@ export default function AppSidebar({
   footerNote = '',
   footer = null,
   footerAction = null,
+  // Who is reading, and the way out. It lives down here rather than in the
+  // header: the header belongs to the page, the account belongs to the app.
+  account = null,
 }) {
   const [query, setQuery] = useState('')
   // The name of a conversation is the reader's to change: one double click puts
@@ -290,9 +293,9 @@ export default function AppSidebar({
           )}
         </div>
 
-        {showFooter ? (
+        {showFooter || account ? (
           <div className="sidebar-bottom">
-            {footer || (
+            {footer || (showFooter ? (
               <>
                 {footerLabel ? (
                   <p className="sidebar-bottom-label sidebar-copy">{footerLabel}</p>
@@ -313,7 +316,28 @@ export default function AppSidebar({
                   <p className="sidebar-bottom-note sidebar-copy">{footerNote}</p>
                 ) : null}
               </>
-            )}
+            ) : null)}
+
+            {account ? (
+              <div className="sidebar-account">
+                <span className="sidebar-account-initials" aria-hidden="true">
+                  {account.initials || '?'}
+                </span>
+                <span className="sidebar-account-text">
+                  <strong title={account.email || account.name}>{account.name || 'Account'}</strong>
+                  {account.email ? <small>{account.email}</small> : null}
+                </span>
+                <button
+                  type="button"
+                  className="sidebar-account-out"
+                  onClick={() => account.onSignOut?.()}
+                  title="Sign out"
+                  aria-label="Sign out"
+                >
+                  <LogOut size={15} />
+                </button>
+              </div>
+            ) : null}
           </div>
         ) : null}
       </aside>

@@ -20,6 +20,8 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
 import { citationComponents } from '../common/AnswerCitations.jsx'
+import useAuth from '../../hooks/useAuth.js'
+import { displayNameOf } from '../../lib/supabaseClient.js'
 import useLibrary from '../../hooks/useLibrary.js'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
@@ -131,6 +133,16 @@ function turnsFromChat(chat) {
 
 export default function ChatHome() {
   const library = useLibrary()
+  const auth = useAuth()
+  const readerName = displayNameOf(auth.session)
+  const account = auth.session
+    ? {
+        name: readerName || 'Account',
+        email: auth.session.user?.email || '',
+        initials: (readerName || auth.session.user?.email || '?').trim().slice(0, 2),
+        onSignOut: auth.signOut,
+      }
+    : null
 
   const [matter, setMatter] = useState(null)
   const [messages, setMessages] = useState([])
@@ -182,6 +194,9 @@ export default function ChatHome() {
      again, mid-sentence, when they come back to it. */
   const threadsRef = useRef(new Map())
   const threadKeyRef = useRef('draft')
+  // Whether the thread follows the end of the answer while it is being written.
+  // True until the reader scrolls up, and true again when they scroll back down.
+  const pinnedRef = useRef(true)
 
   const commit = useCallback((updater) => {
     const key = threadKeyRef.current
@@ -208,6 +223,9 @@ export default function ChatHome() {
      the server does not have yet, because it is still arriving. */
   const showThread = useCallback((key, seed) => {
     threadKeyRef.current = key
+    // A thread opens at its end: the reader arrives to read the last thing said,
+    // not wherever the previous conversation happened to be scrolled.
+    pinnedRef.current = true
     const stored = threadsRef.current.get(key)
     if (stored) {
       setMessages(stored)
@@ -234,8 +252,20 @@ export default function ChatHome() {
 
   useEffect(() => {
     const node = threadRef.current
-    if (node) node.scrollTop = node.scrollHeight
+    if (node && pinnedRef.current) node.scrollTop = node.scrollHeight
   }, [messages, busy])
+
+  /* Reading beats following. An answer is written faster than anyone reads it, so
+     the thread follows the end only while the reader is at the end: scrolling up
+     during a streaming answer holds the line where it is instead of yanking it
+     back down on the next token, and scrolling back to the bottom picks the
+     stream up again. */
+  const followEnd = useCallback(() => {
+    const node = threadRef.current
+    if (!node) return
+    const fromBottom = node.scrollHeight - node.scrollTop - node.clientHeight
+    pinnedRef.current = fromBottom < 72
+  }, [])
 
   /* The greeting types itself out on an empty chat, sits for five seconds, is
      erased backwards letter by letter, and starts again. One character changes
@@ -820,6 +850,9 @@ export default function ChatHome() {
     const requested = typeof override === 'string' ? override : draft
     const text = requested.trim()
     if (!text || busy) return
+    // A message the reader sends is a message the reader wants to watch: follow
+    // the answer from the start even if the last one had been scrolled up.
+    pinnedRef.current = true
     say('user', text)
     if (typeof override !== 'string') setDraft('')
     startedRef.current = Date.now()
@@ -1101,6 +1134,7 @@ export default function ChatHome() {
           onPinItem={pinConversation}
           search={{ placeholder: 'Search your library', label: 'Search your library' }}
           emptyText="Nothing analysed yet. Send a file to begin."
+          account={account}
         />
 
         <main
@@ -1224,6 +1258,7 @@ export default function ChatHome() {
               <div
                 className="ch-thread"
                 ref={threadRef}
+                onScroll={followEnd}
                 key={conversationId || matter?.id || 'empty'}
               >
                 {messages.length === 0 && !busy ? (
