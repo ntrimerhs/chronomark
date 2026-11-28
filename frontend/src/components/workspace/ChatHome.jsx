@@ -19,9 +19,11 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
+import AccountDialog from '../common/AccountDialog.jsx'
 import { citationComponents } from '../common/AnswerCitations.jsx'
 import useAuth from '../../hooks/useAuth.js'
 import { displayNameOf } from '../../lib/supabaseClient.js'
+import { PREF_KEYS, readFlag, readNumber, writePref } from '../../lib/preferences.js'
 import useLibrary from '../../hooks/useLibrary.js'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
@@ -135,12 +137,16 @@ export default function ChatHome() {
   const library = useLibrary()
   const auth = useAuth()
   const readerName = displayNameOf(auth.session)
+  // Which panel of the account is open, if any. The sidebar owns the menu; the
+  // panels are this page's, because the preferences in them are this page's.
+  const [accountPanel, setAccountPanel] = useState(null)
   const account = auth.session
     ? {
         name: readerName || 'Account',
         email: auth.session.user?.email || '',
         initials: (readerName || auth.session.user?.email || '?').trim().slice(0, 2),
         onSignOut: auth.signOut,
+        onAction: (key) => setAccountPanel(key),
       }
     : null
 
@@ -153,10 +159,10 @@ export default function ChatHome() {
   const [dragging, setDragging] = useState(false)
   // How much of the window the analysis gets. Remembered, because a reader who
   // widens the pages once means it for every document after that.
-  const [split, setSplit] = useState(() => {
-    const stored = Number(window.localStorage.getItem('cm.chat.split'))
-    return Number.isFinite(stored) && stored >= 25 && stored <= 80 ? stored : 50
-  })
+  const [split, setSplit] = useState(() => readNumber(PREF_KEYS.split, 50, 25, 80))
+  // Whether a time in an answer moves the player. On by default: a timestamp
+  // that does nothing is a number, and a timestamp that seeks is a citation.
+  const [seekOnClick, setSeekOnClick] = useState(() => readFlag(PREF_KEYS.seek, true))
   const [resizing, setResizing] = useState(false)
   // How long the reader has been waiting. A percentage said how much of some
   // unknown total was done; a clock says the one thing they can act on.
@@ -1025,8 +1031,12 @@ export default function ChatHome() {
   }, [beginStream, bindThread, busy, draft, ensureConversation, library, matter, messages, openVideo, readStream, say, waitForJob])
 
   useEffect(() => {
-    window.localStorage.setItem('cm.chat.split', String(Math.round(split)))
+    writePref(PREF_KEYS.split, Math.round(split))
   }, [split])
+
+  useEffect(() => {
+    writePref(PREF_KEYS.seek, seekOnClick ? '1' : '0')
+  }, [seekOnClick])
 
   /* Dragging the divider. Pointer events so a trackpad, a pen and a finger all
      work; the listeners live on the window so the drag survives leaving the
@@ -1092,8 +1102,8 @@ export default function ChatHome() {
   // while the elapsed clock ticks.
   const canSeek = matter?.kind === 'video'
   const markdownComponents = useMemo(
-    () => citationComponents({ onPage: setPage, onSeek: canSeek ? seekTo : null }),
-    [canSeek, seekTo],
+    () => citationComponents({ onPage: setPage, onSeek: canSeek && seekOnClick ? seekTo : null }),
+    [canSeek, seekOnClick, seekTo],
   )
 
   return (
@@ -1421,6 +1431,22 @@ export default function ChatHome() {
           {dragging ? <div className="ch-drop">Let go to analyse it</div> : null}
         </main>
       </div>
+
+      {/* The account's own panels. They belong to the page rather than to the
+          sidebar because the two preferences in them are the page's: the width
+          of the panes and whether a cited time moves the player. */}
+      {accountPanel && account ? (
+        <AccountDialog
+          panel={accountPanel}
+          account={account}
+          prefs={{ split: Math.round(split), seek: seekOnClick }}
+          onPref={(key, value) => {
+            if (key === 'split') setSplit(value)
+            if (key === 'seek') setSeekOnClick(Boolean(value))
+          }}
+          onClose={() => setAccountPanel(null)}
+        />
+      ) : null}
     </div>
   )
 }
