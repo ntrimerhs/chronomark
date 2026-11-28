@@ -1135,7 +1135,7 @@ export default function ChatHome() {
                       ? matter.document?.file_name || 'Document'
                       : matter.video?.title || 'Recording'}
                   </span>
-                  {matter.kind === 'document' && !matter.missing ? (
+                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url ? (
                     <div className="ch-pager">
                       <button
                         type="button"
@@ -1184,8 +1184,8 @@ export default function ChatHome() {
                     <div className="ch-expired">
                       <strong>The uploaded file has been removed</strong>
                       <p>
-                        An upload is kept for three hours. The pages, the questions and this
-                        conversation stay.
+                        The pages stay, and you can keep asking about them. Only the
+                        original file is gone.
                       </p>
                     </div>
                   )

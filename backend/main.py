@@ -4701,6 +4701,9 @@ async def api_get_document(doc_id: str, request: Request):
         # Direct from R2 when the bucket allows this origin, relayed by the API
         # otherwise. The relay works everywhere but every byte crosses the VPS.
         "file_url": _document_file_url(document),
+        # The upload itself is gone, the text of its pages is not. The reader can
+        # keep asking; only the viewer has nothing to show.
+        "file_expired": bool(document.get("file_expired_at")),
     }
 
 
@@ -5462,6 +5465,52 @@ def _purge_document(document: dict, drop_chats: bool = False) -> None:
         _chats_path(safe).unlink(missing_ok=True)
 
 
+def _expire_document_file(document: dict) -> bool:
+    """Drop the uploaded file and keep everything derived from it.
+
+    The retention window is about the file, not about the reader's work. When it
+    passes, the PDF leaves the bucket (and any copy on this machine), while the
+    extracted pages, the summary and the vectors stay. An old chat therefore
+    keeps answering its own questions without asking anyone to upload the handout
+    a second time, which is the one thing a student cannot do months later.
+    """
+    changed = False
+
+    file_key = document.get("file_key")
+    if file_key:
+        try:
+            r2_service.delete_object(file_key)
+        except Exception as error:  # noqa: BLE001 - the file is going either way
+            print(f"[Retention] R2 object {file_key}: {error}")
+        document["file_key"] = None
+        changed = True
+
+    kept = _kept_document(document.get("doc_id"))
+    if kept is not None:
+        try:
+            kept.unlink(missing_ok=True)
+        except OSError as error:
+            print(f"[Retention] kept copy of {document.get('doc_id')}: {error}")
+        changed = True
+
+    if not document.get("file_expired_at"):
+        document["file_expired_at"] = time.time()
+        changed = True
+    # The viewer reads this flag (`_document_file_url`), so a document whose file
+    # is gone shows a sentence instead of a blank frame.
+    if document.get("file_available") is not False:
+        document["file_available"] = False
+        changed = True
+
+    if changed:
+        _save_document(document)
+        print(
+            f"[Retention] {document.get('doc_id')} file expired, "
+            f"{len(document.get('pages') or [])} page(s) kept"
+        )
+    return changed
+
+
 def _derived_data_sweeper():
     while True:
         time.sleep(R2_SWEEP_SECONDS)
@@ -5476,14 +5525,23 @@ def _derived_data_sweeper():
                 continue
             if document.get("purged_at"):
                 continue
+            # Already expired: the file is gone and the material stays. Nothing
+            # left to do, and re-saving it every minute would be pointless churn.
+            if document.get("file_expired_at") and not document.get("file_key"):
+                continue
             created = float(document.get("created_at") or 0)
             if created > cutoff:
                 continue
             try:
-                # A document with no owner predates accounts: nobody can reach
-                # its chats, so nothing of it is worth keeping.
-                _purge_document(document, drop_chats=not document.get("owner_id"))
-                print(f"[Purge] {document.get('doc_id')} past {R2_MAX_AGE_HOURS:g}h")
+                if document.get("owner_id"):
+                    # An owned document loses its file, not its material: the
+                    # chat has to keep answering after the window closes.
+                    _expire_document_file(document)
+                else:
+                    # Pre-accounts uploads: nobody can reach their chats, so
+                    # nothing of them is worth keeping.
+                    _purge_document(document, drop_chats=True)
+                    print(f"[Purge] {document.get('doc_id')} past {R2_MAX_AGE_HOURS:g}h")
             except Exception as error:
                 print(f"[Purge] {document.get('doc_id')} failed: {error}")
 
