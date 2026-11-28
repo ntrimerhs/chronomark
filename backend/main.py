@@ -4471,8 +4471,17 @@ async def api_chat(req: ChatRequest, request: Request):
     if not question:
         raise HTTPException(status_code=400, detail="question is required")
 
-    record = conversations.get(req.chat_id, user_id) if req.chat_id else None
-    if record is None:
+    record = None
+    if req.chat_id:
+        record = conversations.get(req.chat_id, user_id)
+        if record is None:
+            # The reader wrote inside a conversation the store does not have
+            # (deleted, or never theirs). Creating a different one and handing its
+            # id back moved them into an empty chat and left the turn out of the
+            # chat they were actually in. Say it is gone; the client keeps its
+            # thread, and its history with it.
+            raise HTTPException(status_code=404, detail="Conversation not found")
+    else:
         record = conversations.create(user_id)
     first_turn = not (record.get("messages") or [])
 
@@ -5425,7 +5434,17 @@ def _purge_document(document: dict, drop_chats: bool = False) -> None:
     except Exception:
         pass
 
-    keep_tombstone = not drop_chats and _chats_path(safe).exists()
+    # A conversation that mentions this document is reason enough to keep its
+    # tombstone: without one the chat's file lookup answers 404, which the reader
+    # reads as "this chat never had a file", instead of 410 and "the file was
+    # deleted after the retention period, the history stays".
+    in_a_conversation = any(
+        str(chat.get("document_id") or "") == safe
+        for chat in conversations.list_for(document.get("owner_id"))
+    )
+    keep_tombstone = not drop_chats and (
+        _chats_path(safe).exists() or in_a_conversation
+    )
     if keep_tombstone:
         _save_document(
             {

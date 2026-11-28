@@ -456,8 +456,19 @@ export default function ChatHome() {
       }
       setMatter(null)
     } catch (error) {
+      const status = error?.response?.status
       console.error('[Chat] could not reopen the file of this chat', error)
-      setMatter(null)
+      // 410 is a file deleted after the retention window, 404 is one whose
+      // metadata is already gone. Neither means the conversation is gone: the
+      // reader keeps their history, and the pane says why the pages are missing
+      // instead of the page pretending nothing was ever uploaded.
+      if ((status === 404 || status === 410) && chat.document_id) {
+        setMatter({ kind: 'document', id: chat.document_id, missing: true })
+      } else if ((status === 404 || status === 410) && chat.video_id) {
+        setMatter({ kind: 'video', id: chat.video_id, missing: true })
+      } else {
+        setMatter(null)
+      }
     }
   }, [])
 
@@ -876,9 +887,11 @@ export default function ChatHome() {
         return
       }
 
-      if (!matter) {
+      if (!matter || matter.missing) {
         // Nothing to read: the model answers the message anyway, so it can
         // respond to what was actually said instead of printing one sentence.
+        // A chat whose file has left the bucket lands here too: the conversation
+        // is still a conversation, and its turn belongs in it, not in a new chat.
         const history = messages.map((message) => ({
           role: message.role,
           content: message.text,
@@ -1093,7 +1106,7 @@ export default function ChatHome() {
                       ? matter.document?.file_name || 'Document'
                       : matter.video?.title || 'Recording'}
                   </span>
-                  {matter.kind === 'document' ? (
+                  {matter.kind === 'document' && !matter.missing ? (
                     <div className="ch-pager">
                       <button
                         type="button"
@@ -1118,7 +1131,19 @@ export default function ChatHome() {
                   ) : null}
                 </div>
 
-                {matter.kind === 'document' ? (
+                {matter.missing ? (
+                  <div className="ch-expired">
+                    <strong>
+                      {matter.kind === 'document'
+                        ? 'The document is no longer in storage'
+                        : 'The recording is no longer in storage'}
+                    </strong>
+                    <p>
+                      It was deleted after the retention period. The conversation stays, and you
+                      can keep asking about what was already read.
+                    </p>
+                  </div>
+                ) : matter.kind === 'document' ? (
                   fileUrl ? (
                     <iframe
                       key={`${fileUrl}-${page}`}
@@ -1234,7 +1259,7 @@ export default function ChatHome() {
                 ) : null}
               </div>
 
-              {matter ? (
+              {matter && !matter.missing ? (
                 <div className="ch-tools">
                   <button
                     type="button"
