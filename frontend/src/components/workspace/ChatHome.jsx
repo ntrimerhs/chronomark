@@ -522,11 +522,18 @@ export default function ChatHome() {
   /* An upload happens inside a conversation: the one that is open, or a new
      one. It never opens a second chat -- the file is bound to the conversation
      that is already there. */
-  const ensureConversation = useCallback(async () => {
-    if (conversationId) return conversationId
+  const ensureConversation = useCallback(async (force = false) => {
+    if (conversationId && !force) return conversationId
     const { data } = await axios.post(`${API_BASE_URL}/api/conversations`, {}, { timeout: 30000 })
     const created = data.chat_id
-    bindThread(created)
+    if (force) {
+      // The chat that was open is not in the store any more. What is on screen
+      // moves to the new id intact: the reader keeps their thread.
+      threadsRef.current.set(created, threadsRef.current.get(threadKeyRef.current) || [])
+      threadKeyRef.current = created
+    } else {
+      bindThread(created)
+    }
     setConversationId(created)
     return created
   }, [bindThread, conversationId])
@@ -900,11 +907,29 @@ export default function ChatHome() {
           role: message.role,
           content: message.text,
         }))
-        const { data } = await axios.post(
-          `${API_BASE_URL}/api/chat`,
-          { question: text, history, chat_id: chatId },
-          { timeout: 120000, signal: controller.signal },
-        )
+        const sendChat = (chat) =>
+          axios.post(
+            `${API_BASE_URL}/api/chat`,
+            { question: text, history, chat_id: chat },
+            { timeout: 120000, signal: controller.signal },
+          )
+
+        let data
+        try {
+          ;({ data } = await sendChat(chatId))
+        } catch (chatError) {
+          if (chatError?.response?.status !== 404) throw chatError
+          // The conversation is not in the store any more (deleted, or purged
+          // with the account). Left alone, this message and every one after it
+          // would fail the same way, so the thread continues in a new
+          // conversation: said out loud, never by teleporting the reader.
+          const fresh = await ensureConversation(true)
+          ;({ data } = await sendChat(fresh))
+          push(
+            'This conversation is no longer stored, so this answer continues in a new ' +
+              'one, with what you can see here kept.\n\n',
+          )
+        }
         if (data.chat_id && data.chat_id !== chatId) {
           bindThread(data.chat_id)
           setConversationId(data.chat_id)
