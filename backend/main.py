@@ -2619,6 +2619,10 @@ def _expire(entry: dict, reason: str, documents: dict) -> bool:
             _save_document(document)
         except Exception as error:
             print(f"[R2] could not mark {document.get('doc_id')} as expired: {error}")
+    for record in video_registry.all_records():
+        if key in (record.get("file_keys") or []):
+            # The recording's record stays: the transcript is what answers.
+            video_registry.mark_file_expired(record.get("video_id"))
     with _PRESENCE_LOCK:
         _VIDEO_LAST_SEEN.pop(key, None)
         _VIDEO_RELEASED_AT.pop(key, None)
@@ -4668,6 +4672,20 @@ async def api_list_videos(request: Request):
         keys = record.get("file_keys") or []
         original = r2_service.display_name_for_key(keys[-1]) if keys else ""
         title = Path(original).stem if original else str(record.get("video_id") or "")
+        file_key = keys[-1] if keys else None
+        # A recording is deleted once nobody has watched it for an hour, and the
+        # record outlives the file (the transcript is what answers questions).
+        # Asking the bucket is the only way to tell the player apart from a
+        # black rectangle with 0:00 on it -- and only once: the answer is
+        # written back to the record.
+        expired = bool(record.get("file_expired_at"))
+        if file_key and not expired:
+            available = r2_service.object_exists(file_key)
+            if not available:
+                expired = True
+                video_registry.mark_file_expired(record.get("video_id"))
+        else:
+            available = bool(file_key) and not expired
         items.append(
             {
                 "video_id": record.get("video_id"),
@@ -4676,7 +4694,8 @@ async def api_list_videos(request: Request):
                 # The player needs the key to build its stream URL; it is the
                 # caller's own key, and the retention sweeper deletes it after
                 # three hours, so this is also how the client learns it is gone.
-                "file_key": keys[-1] if keys else None,
+                "file_key": file_key,
+                "file_expired": not available,
                 "kind": "video",
             }
         )
@@ -5756,3 +5775,43 @@ async def api_account_delete(request: Request, req: AccountDeleteRequest):
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error))
     return {"deleted": True, "documents": count}
+
+
+def _mirror_api_routes() -> None:
+    """Every route declared under /api/ also answers without the prefix.
+
+    The proxy in front of this app is configured with `handle_path /api/*`,
+    which strips the prefix before the request arrives. The routes below are
+    declared with it, so a request for /api/video-stream/... landed here as
+    /video-stream/... and there was no such route: the player fetched a 404 and
+    showed a black frame at 0:00. Nothing said so, because a <video> that fails
+    to load is silent.
+
+    Both spellings resolve now. The prefixed one keeps working if the proxy
+    stops stripping; the bare one works while it does. OpenAPI lists one route
+    per endpoint, not two.
+    """
+    seen = {
+        (getattr(route, "path", "") or "", tuple(sorted(getattr(route, "methods", None) or [])))
+        for route in app.routes
+    }
+    for route in list(app.routes):
+        path = getattr(route, "path", "") or ""
+        if not path.startswith("/api/") or not hasattr(route, "endpoint"):
+            continue
+        alias = path[len("/api"):]
+        methods = sorted(getattr(route, "methods", None) or [])
+        if (alias, tuple(methods)) in seen:
+            continue
+        app.add_api_route(
+            alias,
+            route.endpoint,
+            methods=methods or None,
+            response_model=getattr(route, "response_model", None),
+            dependencies=list(getattr(route, "dependencies", None) or []) or None,
+            include_in_schema=False,
+        )
+        seen.add((alias, tuple(methods)))
+
+
+_mirror_api_routes()

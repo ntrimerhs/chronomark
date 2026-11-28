@@ -224,6 +224,11 @@ def _normalise(path: str) -> str:
     return path
 
 
+# The open list in the shape requests actually arrive in, so a media URL is
+# never mistaken for the document API it shares a stem with.
+_OPEN_NORMALISED = tuple(_normalise(prefix) for prefix in _OPEN_PREFIXES)
+
+
 # Whole families, so a /document/... route added next month is not born
 # unprotected. "/documents" is the library listing; "/document/..." is one
 # document, its chats, its questions and its deletion.
@@ -250,9 +255,14 @@ _CONSENT_REQUIRED = {
 def _is_protected(method: str, path: str) -> bool:
     if method == "OPTIONS":
         return False
-    if any(path.startswith(prefix) for prefix in _OPEN_PREFIXES):
-        return False
+    # Both lists are compared in the same shape. The proxy strips /api before
+    # forwarding, so /api/document-stream/x.pdf arrives as
+    # /document-stream/x.pdf -- which used to look like "/document..." and was
+    # refused with a 401 the browser showed as a broken player. Normalising
+    # both sides is what tells a media URL apart from a document one.
     normalised = _normalise(path)
+    if any(normalised.startswith(prefix) for prefix in _OPEN_NORMALISED):
+        return False
     if normalised in _PROTECTED:
         return True
     # startswith without a separator: "/documents" (the library) and

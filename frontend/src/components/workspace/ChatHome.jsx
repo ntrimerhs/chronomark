@@ -1094,7 +1094,7 @@ export default function ChatHome() {
   const totalPages = matter?.document?.page_count || 1
   const fileUrl = matter?.document?.file_url ? `${API_BASE_URL}${matter.document.file_url}` : ''
   const videoUrl =
-    matter?.kind === 'video' && matter.video?.file_key
+    matter?.kind === 'video' && matter.video?.file_key && !matter.video.file_expired
       ? `${API_BASE_URL}/api/video-stream/${matter.video.file_key}`
       : ''
   // Built once per file, not once per render: a new component identity remounts
@@ -1234,11 +1234,30 @@ export default function ChatHome() {
                     </div>
                   )
                 ) : videoUrl ? (
-                  <video className="ch-video" src={videoUrl} controls playsInline ref={videoRef} />
+                  <video
+                    className="ch-video"
+                    src={videoUrl}
+                    controls
+                    playsInline
+                    ref={videoRef}
+                    // The server said the file was there and it is not: a black
+                    // frame at 0:00 is the least useful thing a player can show,
+                    // so it is replaced by the sentence that explains it.
+                    onError={() =>
+                      setMatter((current) =>
+                        current?.kind === 'video'
+                          ? { ...current, video: { ...current.video, file_expired: true } }
+                          : current,
+                      )
+                    }
+                  />
                 ) : (
                   <div className="ch-expired">
-                    <strong>The recording is not in the bucket any more</strong>
-                    <p>Uploads are deleted after three hours; the transcript and this conversation stay.</p>
+                    <strong>The recording is not in storage any more</strong>
+                    <p>
+                      A recording is removed once nobody has watched it for a while. The
+                      transcript and this conversation stay, so the questions still work.
+                    </p>
                   </div>
                 )}
               </section>

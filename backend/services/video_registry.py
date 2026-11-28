@@ -54,6 +54,27 @@ def get(video_id: str) -> dict | None:
         return None
 
 
+def mark_file_expired(video_id: str) -> None:
+    """Note that the file behind this recording is gone.
+
+    The record outlives its object on purpose: the transcript is what answers a
+    question, and a chat stays readable after the file is deleted. The flag is
+    how the player learns to say so instead of showing an empty frame, and it
+    saves a HEAD to the bucket on every later listing.
+    """
+    record = get(video_id)
+    if not record or record.get("file_expired_at"):
+        return
+    record["file_expired_at"] = time.time()
+    try:
+        path = _path(video_id)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(path)
+    except (OSError, ValueError):
+        pass
+
+
 def is_owner(video_id: str, user_id: str) -> bool:
     record = get(video_id)
     return bool(record) and str(record.get("owner_id")) == str(user_id)
