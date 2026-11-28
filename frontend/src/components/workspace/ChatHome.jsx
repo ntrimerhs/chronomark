@@ -453,6 +453,10 @@ export default function ChatHome() {
           setMatter({ kind: 'video', id: chat.video_id, video: found })
           return
         }
+        // The recording left the library (retention, or a failed stream): the chat
+        // is still the chat, so show it as missing rather than as empty.
+        setMatter({ kind: 'video', id: chat.video_id, missing: true })
+        return
       }
       setMatter(null)
     } catch (error) {
