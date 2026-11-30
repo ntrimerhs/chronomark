@@ -591,6 +591,8 @@ def ask_document(
             "- Explain in plain words before naming: what the idea means, then what "
             "it is called. Every symbol and abbreviation gets one clause of gloss "
             "the first time it appears.\n"
+            "- Every subsection gets its own prose. A page of headings with one "
+            "sentence each is an outline, not an answer.\n"
             "- Quote each code snippet in a fenced block and say what each line "
             "does; walk each worked example with the document's own numbers.\n"
             "- Every paragraph ends with the page it came from, as `p. N`. At most "

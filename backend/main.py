@@ -161,12 +161,22 @@ def _is_chapter_continue(text: str) -> bool:
 # A question about the material as a whole. These used to be answered from
 # whatever retrieval returned for the word "summary": on the 85-page handout that
 # was 35 pages with holes in them (8-21, 25-34, 38-44, 55-63, 73-82 absent), so
-# the answer skipped half the document and still read as complete. The same
-# mistake made "summarize" mean "read the first two pages of chapter one".
+# the answer skipped half the document and still read as complete.
+#
+# They are answered from the whole document in ONE reply. The walk section by
+# section was tried and it worked, but a long handout became twenty presses of
+# "next"; the reader asked for one answer that keeps the depth, not for a pager.
 _COVERAGE_PHRASES = (
     "summarize",
+    "summarise",
     "summary",
+    "analyze",
+    "analyse",
     "overview",
+    "explain this document",
+    "explain the document",
+    "explain this pdf",
+    "explain the pdf",
     "entire video",
     "entire document",
     "whole video",
@@ -187,6 +197,7 @@ _COVERAGE_PHRASES = (
     "σύνοψη",
     "συνοψ",
     "ανάλυσ",
+    "εξήγησέ μου το έγγραφο",
     "ολόκληρο",
     "όλο το βίντεο",
     "όλο το έγγραφο",
@@ -214,40 +225,15 @@ def _fold(text) -> str:
 
 _COVERAGE_FOLDED = tuple(_fold(phrase) for phrase in _COVERAGE_PHRASES)
 
-# Asking for everything in ONE reply, as opposed to walking the document. The
-# walk is the default now: a single answer that covers eighty pages is a wall of
-# text nobody reads twice, and the reader cannot ask a question in the middle of
-# it. These phrases are the escape hatch for "just give me the whole thing".
-_ONE_BLOCK_PHRASES = (
-    "σε μια απαντηση",
-    "σε μια απάντηση",
-    "μία απάντηση",
-    "μια απαντηση",
-    "όλα μαζί",
-    "ολα μαζι",
-    "in one answer",
-    "one answer",
-    "all at once",
-    "all of it at once",
-    "everything at once",
-    "the whole thing at once",
-    "όλο μαζί",
-    "in one go",
-    "single summary",
-    "one summary",
-    "with no interruption",
-)
-_ONE_BLOCK_FOLDED = tuple(_fold(phrase) for phrase in _ONE_BLOCK_PHRASES)
+
+def _asks_about_the_material(text: str) -> bool:
+    """A question about the material as a whole, answered from all of it."""
+    lowered = _fold(text)
+    return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
 
 
 def _wants_full_coverage(text: str) -> bool:
-    """True only when the reader asked for the whole material in one reply."""
-    lowered = _fold(text)
-    return any(phrase in lowered for phrase in _ONE_BLOCK_FOLDED)
-
-
-def _asks_about_the_material(text: str) -> bool:
-    """A question about the material as a whole: walk it, section by section."""
+    """Kept for the video path: a video summary is always the whole transcript."""
     lowered = _fold(text)
     return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
 
@@ -5193,16 +5179,11 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
     if not chunks:
         raise HTTPException(status_code=409, detail="This document has no indexed text yet")
 
-    # Two different requests land in the same branch: "read me the whole thing at
-    # once" (coverage, only when the reader says so) and "take me through it"
-    # (the default: one section per reply, with the next one offered).
-    coverage_mode = _wants_full_coverage(question) and not _is_chapter_continue(question)
-    summary_mode = (
-        coverage_mode
-        or _asks_about_the_material(question)
-        or _is_summary_request(question)
-        or _is_chapter_continue(question)
-    )
+    # One answer, from the whole document. A walk section by section exists
+    # (chapter mode, entered with "continue") but it is not the default any more:
+    # on a long handout it turned into twenty presses of "next".
+    coverage_mode = _asks_about_the_material(question) and not _is_chapter_continue(question)
+    summary_mode = coverage_mode or _is_chapter_continue(question)
     # The chapter already covered lives in the conversation, not in the request:
     # reading it from there is what makes "continue" start at the next chapter
     # even after a reload.

@@ -1376,7 +1376,7 @@ export default function ChatHome() {
                           : nextChapter
                             ? `Continue with the next section: ${nextChapter}`
                             : matter.kind === 'document'
-                              ? 'Analyze this document section by section, starting with the first section.'
+                              ? 'Analyze this document: every section, explained in plain words.'
                               : 'Summarize this recording.',
                       )
                     }
@@ -1386,7 +1386,7 @@ export default function ChatHome() {
                         ? 'Practise what was covered'
                         : nextChapter
                           ? `Next section: ${nextChapter}`
-                          : 'Read the first section'
+                          : 'Explain the whole document'
                     }
                   >
                     <Sparkles size={14} />
@@ -1395,7 +1395,7 @@ export default function ChatHome() {
                         ? 'Exercises'
                         : nextChapter
                           ? 'Next section'
-                          : 'Analyze section 1'}
+                          : 'Analyze document'}
                     </span>
                   </button>
                 </div>
