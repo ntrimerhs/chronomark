@@ -6,6 +6,8 @@ import {
   ChevronRight,
   FileText,
   MessageSquare,
+  PanelLeft,
+  PanelLeftClose,
   Paperclip,
   Plus,
   Sparkles,
@@ -161,6 +163,9 @@ export default function ChatHome() {
   // How much of the window the analysis gets. Remembered, because a reader who
   // widens the pages once means it for every document after that.
   const [split, setSplit] = useState(() => readNumber(PREF_KEYS.split, 50, 25, 80))
+  // Whether the document pane is showing at all. A reader comparing two answers
+  // wants the width for the words, and the pane comes back where they left it.
+  const [paneOpen, setPaneOpen] = useState(() => readFlag(PREF_KEYS.pane, true))
   // Whether a time in an answer moves the player. On by default: a timestamp
   // that does nothing is a number, and a timestamp that seeks is a citation.
   const [seekOnClick, setSeekOnClick] = useState(() => readFlag(PREF_KEYS.seek, true))
@@ -1047,6 +1052,10 @@ export default function ChatHome() {
     writePref(PREF_KEYS.seek, seekOnClick ? '1' : '0')
   }, [seekOnClick])
 
+  useEffect(() => {
+    writePref(PREF_KEYS.pane, paneOpen ? '1' : '0')
+  }, [paneOpen])
+
   /* Dragging the divider. Pointer events so a trackpad, a pen and a finger all
      work; the listeners live on the window so the drag survives leaving the
      handle, and the body cursor is pinned so it does not flicker. */
@@ -1177,10 +1186,10 @@ export default function ChatHome() {
           />
 
           <div
-            className={`ch-split${matter ? ' has-analysis' : ''}${resizing ? ' is-resizing' : ''}`}
+            className={`ch-split${matter && paneOpen ? ' has-analysis' : ''}${resizing ? ' is-resizing' : ''}`}
             ref={splitRef}
           >
-            {matter ? (
+            {matter && paneOpen ? (
               <section
                 className={`ch-analysis${matter.kind === 'video' ? ' is-video' : ''}`}
                 style={{ flex: `0 0 calc(${split}% - 14px)` }}
@@ -1214,6 +1223,15 @@ export default function ChatHome() {
                       </button>
                     </div>
                   ) : null}
+                  <button
+                    type="button"
+                    className="ch-pane-toggle"
+                    onClick={() => setPaneOpen(false)}
+                    title="Hide the document"
+                    aria-label="Hide the document"
+                  >
+                    <PanelLeftClose size={15} />
+                  </button>
                 </div>
 
                 {matter.missing ? (
@@ -1275,7 +1293,7 @@ export default function ChatHome() {
               </section>
             ) : null}
 
-            {matter ? (
+            {matter && paneOpen ? (
               <div
                 className={`ch-splitter${resizing ? ' is-active' : ''}`}
                 role="separator"
@@ -1364,8 +1382,9 @@ export default function ChatHome() {
                 ) : null}
               </div>
 
-              {matter && !matter.missing ? (
+              {matter ? (
                 <div className="ch-tools">
+                  {!matter.missing ? (
                   <button
                     type="button"
                     className={`ch-tool${nextChapter ? ' is-next' : ''}`}
@@ -1398,6 +1417,30 @@ export default function ChatHome() {
                           : 'Analyze document'}
                     </span>
                   </button>
+                  ) : null}
+                  {/* The same toggle as the sidebar's: the pane is a thing you
+                      put away when you want the whole width for the answer. */}
+                  {!paneOpen ? (
+                    <button
+                      type="button"
+                      className="ch-tool"
+                      onClick={() => setPaneOpen(true)}
+                      title="Show the document"
+                    >
+                      <PanelLeft size={14} />
+                      <span>Show document</span>
+                    </button>
+                  ) : (
+                    <button
+                      type="button"
+                      className="ch-tool"
+                      onClick={() => setPaneOpen(false)}
+                      title="Hide the document"
+                    >
+                      <PanelLeftClose size={14} />
+                      <span>Hide document</span>
+                    </button>
+                  )}
                 </div>
               ) : null}
 

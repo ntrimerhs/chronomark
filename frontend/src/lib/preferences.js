@@ -8,6 +8,7 @@
 export const PREF_KEYS = {
   split: 'cm.chat.split',
   seek: 'cm.chat.seek',
+  pane: 'cm.chat.pane',
 }
 
 export function readNumber(key, fallback, min, max) {
