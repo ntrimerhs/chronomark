@@ -1110,7 +1110,8 @@ export default function ChatHome() {
     group: chat.pinned ? 'Pinned chats' : undefined,
   }))
 
-  const totalPages = matter?.document?.page_count || 1
+  const totalPages =
+    (matter?.document?.preview_pages || 0) || matter?.document?.page_count || 1
   const fileUrl = matter?.document?.file_url ? `${API_BASE_URL}${matter.document.file_url}` : ''
   const currentPage = (matter?.document?.pages || []).find(
     (row) => Number(row.page) === Number(page),
@@ -1119,9 +1120,17 @@ export default function ChatHome() {
   // The browser renders a PDF in an iframe. A .docx, .pptx, .doc, .ppt or .txt
   // arrives as a download instead, so those are shown from the text the
   // extraction already stored.
-  const framableFile = Boolean(fileUrl) && String(matter?.document?.kind || '').toLowerCase() === 'pdf'
+  // A PDF is framed by the browser, and so is the PDF that LibreOffice makes
+  // from a Word file or a deck: that is what "looks like the file" means.
+  // Without a preview, a .docx still has docx-preview, and everything else
+  // falls back to the text that was extracted.
+  const hasPreview = Boolean(matter?.document?.preview_pdf)
+  const framableFile =
+    Boolean(fileUrl) &&
+    (String(matter?.document?.kind || '').toLowerCase() === 'pdf' || hasPreview)
   const docxFile =
     Boolean(fileUrl) &&
+    !hasPreview &&
     ['docx', 'doc'].includes(String(matter?.document?.kind || '').toLowerCase())
   // The player cannot send an Authorization header, so the URL it loads is the
   // one the API signed for this account, with a clock on it. Building it here
@@ -1265,7 +1274,17 @@ export default function ChatHome() {
                       src={`${fileUrl.split('#')[0]}#page=${page}&toolbar=0&navpanes=0&view=FitH`}
                     />
                   ) : docxFile ? (
-                    <DocxViewer url={fileUrl} />
+                    <DocxViewer
+                      url={fileUrl}
+                      fallback={
+                        currentPageText ? (
+                          <article className="ch-textpage">
+                            <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>
+                            <pre>{currentPageText}</pre>
+                          </article>
+                        ) : null
+                      }
+                    />
                   ) : currentPageText ? (
                     <article className="ch-textpage">
                       <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>

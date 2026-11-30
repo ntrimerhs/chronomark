@@ -18,10 +18,15 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # dependency graph) from the DOT text the model writes. Layout by hand is the
 # part that never looks right; this is 4 MB for a solved problem.
 # catdoc: reads the binary Word 97 (.doc) and PowerPoint 97 (.ppt) formats that
-# python-docx and python-pptx cannot open. 300 KB, and it prints one form feed
-# per slide, which is enough to give every slide its own page.
+# python-docx and python-pptx cannot open.
+# libreoffice: turns a Word file or a deck into a PDF, which is the only way the
+# viewer can show it looking like the file. Writer and Impress only, no Base, no
+# Calc, no Java: the filters that matter for the two formats we accept.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates graphviz catdoc \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg curl unzip ca-certificates graphviz catdoc \
+        libreoffice-writer libreoffice-impress \
+        fonts-dejavu-core fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

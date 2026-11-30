@@ -3541,6 +3541,85 @@ def _kept_document(doc_id: str):
         return candidate
     return None
 
+
+# A PDF rendering of an office file, so the pane can show the document itself.
+# Kept apart from the originals: `_kept_document` globs `<id>.*` and would
+# otherwise hand the preview back as if it were the upload.
+DOC_PREVIEWS_DIR = DOCS_DIR / "previews"
+DOC_PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+
+PREVIEW_SUFFIXES = {".docx", ".doc", ".pptx", ".ppt"}
+
+
+def _preview_pdf_path(doc_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "", str(doc_id or ""))
+    return DOC_PREVIEWS_DIR / f"{safe}.pdf"
+
+
+def _convert_to_preview(source: Path, doc_id: str, file_name: str = "") -> dict | None:
+    """Render an office file to PDF with LibreOffice, if the format needs it.
+
+    Word and PowerPoint cannot be framed by a browser: the browser downloads
+    them. One conversion at ingest, in the worker, and the viewer gets a PDF that
+    looks like the file the student uploaded, pagination included.
+    """
+    import subprocess
+    import tempfile
+
+    suffix = Path(file_name or source.name).suffix.lower()
+    if suffix not in PREVIEW_SUFFIXES:
+        return None
+
+    target = _preview_pdf_path(doc_id)
+    if not target.is_file():
+        with tempfile.TemporaryDirectory(dir=str(job_store.UPLOAD_DIR)) as work:
+            profile = Path(work) / "lo-profile"
+            started = time.time()
+            try:
+                completed = subprocess.run(
+                    [
+                        "soffice",
+                        "--headless",
+                        "--norestore",
+                        "--nolockcheck",
+                        "--nodefault",
+                        f"-env:UserInstallation=file://{profile}",
+                        "--convert-to",
+                        "pdf",
+                        "--outdir",
+                        work,
+                        str(source),
+                    ],
+                    capture_output=True,
+                    timeout=240,
+                    check=False,
+                )
+            except FileNotFoundError as error:
+                raise RuntimeError("LibreOffice is not installed on this server") from error
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError("the conversion took too long") from error
+
+            produced = sorted(Path(work).glob("*.pdf"))
+            if completed.returncode != 0 or not produced:
+                detail = (completed.stderr or b"").decode("utf-8", "replace").strip()[:200]
+                raise RuntimeError(f"conversion failed: {detail or 'no PDF produced'}")
+            shutil.copyfile(produced[0], target)
+        print(
+            f"[Preview] {file_name or doc_id}: {target.stat().st_size // 1024} KB "
+            f"in {time.time() - started:.1f}s"
+        )
+
+    # How many pages the rendering has, so the pager counts the pages the reader
+    # can actually turn instead of the sections the text was split into.
+    pages = 0
+    try:
+        from pypdf import PdfReader
+
+        pages = len(PdfReader(str(target)).pages)
+    except Exception as error:  # noqa: BLE001 - a count is not worth a failure
+        print(f"[Preview] could not count pages: {error}")
+    return {"ready": True, "pages": pages}
+
 # Conversation history, per document. One JSON file per document holding every
 # chat and its messages, so reopening a document shows the conversations the
 # student actually had instead of a blank panel. Same shape as the other stores:
@@ -4485,6 +4564,18 @@ def _process_document_job(
         print(f"[Docs] indexed {len(embeddings)} page chunks for {doc_id}")
 
         _set_job_status(job_id, status="processing", stage="finalizing", progress=90)
+        # A Word file or a deck has no page a browser can draw. LibreOffice turns
+        # it into one PDF that looks like the file, and the pane frames that: the
+        # reader sees the handout, not a transcription of it.
+        preview_ready = False
+        preview_pages = 0
+        try:
+            preview = _convert_to_preview(Path(temp_path), doc_id, file_name)
+            if preview:
+                preview_ready = True
+                preview_pages = int(preview.get("pages") or 0)
+        except Exception as preview_error:  # noqa: BLE001 - a preview is optional
+            print(f"[Preview] {file_name}: {preview_error}")
         document = {
             "doc_id": doc_id,
             # Whose library this belongs to. Every read is checked against it.
@@ -4496,6 +4587,9 @@ def _process_document_job(
             "indexed_pages": sorted({p["page"] for p in extracted["pages"]}),
             "chunk_count": len(chunks),
             "figure_count": len(figure_blocks),
+            # True when a PDF rendering of the original exists beside the text.
+            "preview_pdf": preview_ready,
+            "preview_pages": preview_pages,
             "created_at": time.time(),
             # Stored once here so every later answer, quiz and flashcard follows
             # the document's own language instead of the question's.
@@ -4527,6 +4621,7 @@ def _process_document_job(
                 "indexed_pages": document["indexed_pages"],
                 "chunk_count": len(chunks),
                 "figure_count": len(figure_blocks),
+                "preview_pdf": bool(document.get("preview_pdf")),
                 "total_time_sec": round(total_time, 1),
             },
         )
@@ -5068,6 +5163,10 @@ async def api_get_document(doc_id: str, request: Request):
         # The upload itself is gone, the text of its pages is not. The reader can
         # keep asking; only the viewer has nothing to show.
         "file_expired": bool(document.get("file_expired_at")),
+        # A PDF rendering of the original, for the office formats a browser
+        # cannot frame.
+        "preview_pdf": bool(document.get("preview_pdf")),
+        "preview_pages": int(document.get("preview_pages") or 0),
     }
 
 
@@ -5111,6 +5210,28 @@ async def api_document_file(
     """
     document = _load_document(doc_id)
     _authorise_media(request, document, expires, sig)
+    # Office files are shown through their PDF rendering: the original would be
+    # a download, not a page.
+    preview = _preview_pdf_path(doc_id)
+    if preview.is_file() and not request.query_params.get("original"):
+        def _iter_preview():
+            with open(preview, "rb") as handle:
+                while True:
+                    chunk = handle.read(256 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        name = Path(document.get("file_name") or "document").with_suffix(".pdf").name
+        return StreamingResponse(
+            _iter_preview(),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{name}"',
+                "Content-Length": str(preview.stat().st_size),
+            },
+        )
+
     kept = _kept_document(doc_id)
     file_key = document.get("file_key")
     if kept is not None:

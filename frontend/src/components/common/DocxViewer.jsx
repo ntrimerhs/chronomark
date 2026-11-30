@@ -12,7 +12,7 @@ import { useEffect, useRef, useState } from 'react'
 import axios from 'axios'
 import { renderAsync } from 'docx-preview'
 
-export default function DocxViewer({ url }) {
+export default function DocxViewer({ url, fallback = null }) {
   const containerRef = useRef(null)
   const [status, setStatus] = useState('loading')
 
@@ -47,6 +47,11 @@ export default function DocxViewer({ url }) {
       alive = false
     }
   }, [url])
+
+  // A file the renderer cannot read (a password, a format Word itself would
+  // call damaged) is not a reason to leave an empty pane: the text that was
+  // extracted for the answer is still the document's content.
+  if (status === 'failed' && fallback) return fallback
 
   return (
     <div className="ch-docx-wrap">
