@@ -552,6 +552,9 @@ export default function ChatHome() {
     if (!chatId || threadKeyRef.current === chatId) return
     if (threadKeyRef.current === 'draft' && threadsRef.current.has('draft')) {
       threadsRef.current.set(chatId, threadsRef.current.get('draft'))
+      // The draft is spent: its turns now belong to this conversation. Leaving
+      // the entry behind meant the next "New analysis" reopened them.
+      threadsRef.current.delete('draft')
     }
     threadKeyRef.current = chatId
   }, [])
@@ -632,6 +635,11 @@ export default function ChatHome() {
   const reset = useCallback(() => {
     setMatter(null)
     setConversationId(null)
+    // New analysis means an empty thread. The 'draft' entry is a cache like any
+    // other, and it held the turns of the chat that was just bound to a real id:
+    // showThread would have found them and opened the previous conversation's
+    // messages (the file you uploaded, the answer under it) under a new chat.
+    threadsRef.current.delete('draft')
     showThread('draft', [])
     setNextChapter(null)
     setAtEnd(false)
