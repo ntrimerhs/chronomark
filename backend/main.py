@@ -214,9 +214,40 @@ def _fold(text) -> str:
 
 _COVERAGE_FOLDED = tuple(_fold(phrase) for phrase in _COVERAGE_PHRASES)
 
+# Asking for everything in ONE reply, as opposed to walking the document. The
+# walk is the default now: a single answer that covers eighty pages is a wall of
+# text nobody reads twice, and the reader cannot ask a question in the middle of
+# it. These phrases are the escape hatch for "just give me the whole thing".
+_ONE_BLOCK_PHRASES = (
+    "σε μια απαντηση",
+    "σε μια απάντηση",
+    "μία απάντηση",
+    "μια απαντηση",
+    "όλα μαζί",
+    "ολα μαζι",
+    "in one answer",
+    "one answer",
+    "all at once",
+    "all of it at once",
+    "everything at once",
+    "the whole thing at once",
+    "όλο μαζί",
+    "in one go",
+    "single summary",
+    "one summary",
+    "with no interruption",
+)
+_ONE_BLOCK_FOLDED = tuple(_fold(phrase) for phrase in _ONE_BLOCK_PHRASES)
+
 
 def _wants_full_coverage(text: str) -> bool:
-    """True when the question is about the whole material, not one spot in it."""
+    """True only when the reader asked for the whole material in one reply."""
+    lowered = _fold(text)
+    return any(phrase in lowered for phrase in _ONE_BLOCK_FOLDED)
+
+
+def _asks_about_the_material(text: str) -> bool:
+    """A question about the material as a whole: walk it, section by section."""
     lowered = _fold(text)
     return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
 
@@ -3126,7 +3157,11 @@ def _ask_impl(req: Question):
 
         _ensure_text_artifacts(current_video_id)
 
-        summary_mode = _is_summary_request(question) or _wants_full_coverage(question)
+        summary_mode = (
+            _is_summary_request(question)
+            or _asks_about_the_material(question)
+            or _wants_full_coverage(question)
+        )
         answer_language = _detect_question_language(question)
 
         if summary_mode:
@@ -5158,12 +5193,16 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
     if not chunks:
         raise HTTPException(status_code=409, detail="This document has no indexed text yet")
 
-    # Two different requests land in the same branch: "read me the whole thing"
-    # (coverage) and "the next chapter" (continue). They are not the same answer.
-    # One covers every section of the document in a single reply; the other
-    # starts where the previous one stopped.
+    # Two different requests land in the same branch: "read me the whole thing at
+    # once" (coverage, only when the reader says so) and "take me through it"
+    # (the default: one section per reply, with the next one offered).
     coverage_mode = _wants_full_coverage(question) and not _is_chapter_continue(question)
-    summary_mode = coverage_mode or _is_chapter_continue(question)
+    summary_mode = (
+        coverage_mode
+        or _asks_about_the_material(question)
+        or _is_summary_request(question)
+        or _is_chapter_continue(question)
+    )
     # The chapter already covered lives in the conversation, not in the request:
     # reading it from there is what makes "continue" start at the next chapter
     # even after a reload.

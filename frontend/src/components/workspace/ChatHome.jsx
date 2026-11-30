@@ -1372,11 +1372,11 @@ export default function ChatHome() {
                     onClick={() =>
                       ask(
                         atEnd
-                          ? 'Give me exercises on this document.'
+                          ? 'Give me exercises on everything this document covered.'
                           : nextChapter
-                            ? `Continue with the next chapter: ${nextChapter}`
+                            ? `Continue with the next section: ${nextChapter}`
                             : matter.kind === 'document'
-                              ? 'Summarize this document.'
+                              ? 'Analyze this document section by section, starting with the first section.'
                               : 'Summarize this recording.',
                       )
                     }
@@ -1385,8 +1385,8 @@ export default function ChatHome() {
                       atEnd
                         ? 'Practise what was covered'
                         : nextChapter
-                          ? `Continue with ${nextChapter}`
-                          : 'Read the first chapter'
+                          ? `Next section: ${nextChapter}`
+                          : 'Read the first section'
                     }
                   >
                     <Sparkles size={14} />
@@ -1394,8 +1394,8 @@ export default function ChatHome() {
                       {atEnd
                         ? 'Exercises'
                         : nextChapter
-                          ? `Continue: ${nextChapter}`
-                          : 'Summarize'}
+                          ? 'Next section'
+                          : 'Analyze section 1'}
                     </span>
                   </button>
                 </div>
