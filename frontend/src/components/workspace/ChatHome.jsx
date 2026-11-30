@@ -1223,15 +1223,6 @@ export default function ChatHome() {
                       </button>
                     </div>
                   ) : null}
-                  <button
-                    type="button"
-                    className="ch-pane-toggle"
-                    onClick={() => setPaneOpen(false)}
-                    title="Hide the document"
-                    aria-label="Hide the document"
-                  >
-                    <PanelLeftClose size={15} />
-                  </button>
                 </div>
 
                 {matter.missing ? (
@@ -1418,29 +1409,6 @@ export default function ChatHome() {
                     </span>
                   </button>
                   ) : null}
-                  {/* The same toggle as the sidebar's: the pane is a thing you
-                      put away when you want the whole width for the answer. */}
-                  {!paneOpen ? (
-                    <button
-                      type="button"
-                      className="ch-tool"
-                      onClick={() => setPaneOpen(true)}
-                      title="Show the document"
-                    >
-                      <PanelLeft size={14} />
-                      <span>Show document</span>
-                    </button>
-                  ) : (
-                    <button
-                      type="button"
-                      className="ch-tool"
-                      onClick={() => setPaneOpen(false)}
-                      title="Hide the document"
-                    >
-                      <PanelLeftClose size={14} />
-                      <span>Hide document</span>
-                    </button>
-                  )}
                 </div>
               ) : null}
 
@@ -1462,6 +1430,21 @@ export default function ChatHome() {
                   disabled={busy}
                 />
                 <div className="ch-composer-bar">
+                  {/* The pane lives next to the paperclip: both are about the
+                      thing behind the conversation, and neither is worth a row
+                      of its own. */}
+                  {matter ? (
+                    <button
+                      type="button"
+                      className={`ch-attach${paneOpen ? ' is-on' : ''}`}
+                      title={paneOpen ? 'Hide the document' : 'Show the document'}
+                      aria-label={paneOpen ? 'Hide the document' : 'Show the document'}
+                      aria-pressed={!paneOpen}
+                      onClick={() => setPaneOpen((open) => !open)}
+                    >
+                      {paneOpen ? <PanelLeftClose size={17} /> : <PanelLeft size={17} />}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="ch-attach"
