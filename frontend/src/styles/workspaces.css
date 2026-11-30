@@ -1839,7 +1839,38 @@
 
 .ch-page { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: #F3F4F8; }
 
-/* A Word file, a slide deck or a text file has no page to frame: the pane shows
+/* A Word file, rendered as the document it is: white pages on the dark pane,
+   the way the author laid it out. */
+.ch-docx-wrap {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: #0F0F17;
+  padding: 14px 10px 24px;
+}
+.ch-docx-note {
+  margin: 8px 4px 14px;
+  font-size: 12px;
+  color: #A7ACBA;
+}
+.ch-docx {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+}
+.ch-docx .docx-wrapper {
+  background: transparent;
+  padding: 0;
+}
+.ch-docx .docx-wrapper > section.docx {
+  background: #FFFFFF;
+  color: #111318;
+  box-shadow: 0 14px 40px -18px rgba(0, 0, 0, 0.85);
+  border-radius: 2px;
+  margin: 0 0 14px;
+}
+
+/* A slide deck or a text file has no page to frame: the pane shows
    the text that was read from it, which is also the text the answer cites. */
 .ch-textpage {
   flex: 1;

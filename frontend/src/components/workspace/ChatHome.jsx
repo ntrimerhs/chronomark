@@ -22,6 +22,7 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
+import DocxViewer from '../common/DocxViewer.jsx'
 import { citationComponents } from '../common/AnswerCitations.jsx'
 import useAuth from '../../hooks/useAuth.js'
 import { displayNameOf } from '../../lib/supabaseClient.js'
@@ -1119,6 +1120,9 @@ export default function ChatHome() {
   // arrives as a download instead, so those are shown from the text the
   // extraction already stored.
   const framableFile = Boolean(fileUrl) && String(matter?.document?.kind || '').toLowerCase() === 'pdf'
+  const docxFile =
+    Boolean(fileUrl) &&
+    ['docx', 'doc'].includes(String(matter?.document?.kind || '').toLowerCase())
   // The player cannot send an Authorization header, so the URL it loads is the
   // one the API signed for this account, with a clock on it. Building it here
   // from the key is what made a leaked key a permanent link.
@@ -1208,7 +1212,9 @@ export default function ChatHome() {
                       ? matter.document?.file_name || 'Document'
                       : matter.video?.title || 'Recording'}
                   </span>
-                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url ? (
+                  {/* A Word file is one continuous rendering, so there is no
+                      page to turn; the pager belongs to what has pages. */}
+                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url && !docxFile ? (
                     <div className="ch-pager">
                       <button
                         type="button"
@@ -1246,10 +1252,11 @@ export default function ChatHome() {
                     </p>
                   </div>
                 ) : matter.kind === 'document' ? (
-                  // Only a PDF can be framed. A Word file, a slide deck or a
-                  // text file would arrive as a download and leave an empty
-                  // rectangle, so those show the text that was read from them,
-                  // page by page, next to the same pager.
+                  // A PDF is framed by the browser. A Word file is rendered by
+                  // the pane itself, so the reader sees the document and not a
+                  // transcription of it. Everything else (a deck, a legacy .doc,
+                  // a text file) shows the text that was read from it, page by
+                  // page, beside the same pager.
                   framableFile ? (
                     <iframe
                       key={`${fileUrl}-${page}`}
@@ -1257,6 +1264,8 @@ export default function ChatHome() {
                       title={matter.document?.file_name || 'document'}
                       src={`${fileUrl.split('#')[0]}#page=${page}&toolbar=0&navpanes=0&view=FitH`}
                     />
+                  ) : docxFile ? (
+                    <DocxViewer url={fileUrl} />
                   ) : currentPageText ? (
                     <article className="ch-textpage">
                       <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>
