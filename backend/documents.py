@@ -40,7 +40,7 @@ _MAX_OCR_PAGES = 15
 # cap is for.
 _MAX_PAGES = int(os.getenv("MAX_DOCUMENT_PAGES", "400") or "400")
 
-SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".docx"}
+SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".ppt", ".docx", ".doc", ".txt"}
 
 # --- Google Document AI (optional) -------------------------------------------
 # pypdf reads a text layer; it cannot read a scan at all, and what it returns is
@@ -315,40 +315,74 @@ def extract_pptx(path: Path) -> dict:
 
 
 def extract_docx(path: Path) -> dict:
+    """A Word file has no pages, so its own headings become the units.
+
+    Splitting by size instead cut a definition away from the section it belonged
+    to and gave every citation the same page number, which left the chapter
+    planner with one chapter and the reader with `p. 1` for the whole handout.
+    One unit per heading keeps the document's own structure, and tables are kept
+    where they appear rather than dropped (the classroom tables are half the
+    content of these files).
+    """
     from docx import Document
+    from docx.table import Table
 
     document = Document(str(path))
+
     blocks = []
-    for paragraph in document.paragraphs:
+
+    def read_paragraph(paragraph):
         text = _clean(paragraph.text)
         if not text:
-            continue
+            return
         style = (getattr(paragraph.style, "name", "") or "").lower()
-        if "heading" in style:
-            blocks.append(f"## {text}")
+        blocks.append(("heading" in style, text))
+
+    def read_table(table):
+        rows = []
+        for row in table.rows:
+            cells = [_clean(cell.text) for cell in row.cells]
+            if any(cells):
+                rows.append(" | ".join(cells))
+        if rows:
+            blocks.append((False, "\n".join(rows)))
+
+    try:
+        inner = list(document.iter_inner_content())
+    except AttributeError:  # older python-docx: no ordered walk
+        inner = list(document.paragraphs) + list(document.tables)
+    for item in inner:
+        if isinstance(item, Table):
+            read_table(item)
         else:
-            blocks.append(text)
+            read_paragraph(item)
 
-    # A Word file has no fixed pages, so pages are synthesised from paragraph
-    # runs: roughly one screen of text per unit, splitting between blocks so a
-    # sentence never gets cut in half.
     pages = []
-    buffer = []
-    length = 0
-    page_number = 1
-    for block in blocks:
-        buffer.append(block)
-        length += len(block)
-        if length >= 2600:
-            text = "\n\n".join(buffer)
-            pages.append({"page": page_number, "heading": _heading_for(text), "text": text})
-            page_number += 1
-            buffer = []
-            length = 0
-    if buffer:
-        text = "\n\n".join(buffer)
-        pages.append({"page": page_number, "heading": _heading_for(text), "text": text})
+    current = []
+    heading = None
 
+    def flush():
+        if current:
+            pages.append(
+                {"page": len(pages) + 1, "heading": heading, "text": "\n\n".join(current)}
+            )
+            current.clear()
+
+    for is_heading, text in blocks:
+        if is_heading:
+            flush()
+            heading = text
+            current.append(f"## {text}")
+            continue
+        current.append(text)
+        # A long section is split so a page stays readable, but never in the
+        # middle of a heading.
+        if len("\n\n".join(current)) >= 2600:
+            flush()
+    flush()
+
+    if not pages:
+        pages = [{"page": 1, "heading": None, "text": ""}]
     return {"kind": "docx", "page_count": len(pages), "pages": pages}
 
 
@@ -435,6 +469,92 @@ def extract_figure_images(
     return figures
 
 
+def _pages_from_text(text: str, kind: str, heading: str | None = None) -> dict:
+    """Split a flat text file into readable units, on paragraph boundaries."""
+    blocks = [block for block in re.split(r"\n\s*\n", text) if block.strip()]
+    pages = []
+    current = []
+    length = 0
+    for block in blocks:
+        if current and length + len(block) > 2600:
+            pages.append(
+                {"page": len(pages) + 1, "heading": _heading_for("\n\n".join(current)), "text": "\n\n".join(current)}
+            )
+            current = []
+            length = 0
+        current.append(block)
+        length += len(block)
+    if current:
+        pages.append(
+            {"page": len(pages) + 1, "heading": _heading_for("\n\n".join(current)), "text": "\n\n".join(current)}
+        )
+    return {"kind": kind, "page_count": len(pages), "pages": pages}
+
+
+def _decode_text(raw: bytes) -> str:
+    """Greek handouts are cp1253 more often than utf-8, and latin-1 never fails."""
+    for encoding in ("utf-8-sig", "utf-8", "cp1253", "iso-8859-7", "cp1252"):
+        try:
+            return raw.decode(encoding)
+        except UnicodeDecodeError:
+            continue
+    return raw.decode("latin-1", "replace")
+
+
+def extract_txt(path: Path) -> dict:
+    text = _clean(_decode_text(path.read_bytes()))
+    if not text:
+        raise ValueError("the text file is empty")
+    return _pages_from_text(text, "txt")
+
+
+def _legacy_text(path: Path, tool: str) -> str:
+    """Read a Word 97 or PowerPoint 97 file with catdoc/catppt.
+
+    The formats are binary and python-docx/python-pptx cannot open them. catdoc
+    is 300 KB, reads both, and prints one form feed per slide for decks, which is
+    enough to give every slide its own page. It is a text extraction, not a
+    faithful conversion: images are lost, which the reader is told.
+    """
+    import subprocess
+
+    try:
+        completed = subprocess.run(
+            [tool, "-d", "utf-8", str(path)],
+            capture_output=True,
+            timeout=120,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise ValueError(
+            "reading .doc and .ppt needs catdoc, which is not installed on this server"
+        ) from error
+    except subprocess.TimeoutExpired as error:
+        raise ValueError("this file took too long to read") from error
+    if completed.returncode != 0 or not completed.stdout.strip():
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()[:200]
+        raise ValueError(f"could not read this file: {detail or 'no text in it'}")
+    return _clean(_decode_text(completed.stdout))
+
+
+def extract_doc(path: Path) -> dict:
+    text = _legacy_text(path, "catdoc")
+    return _pages_from_text(text, "doc")
+
+
+def extract_ppt(path: Path) -> dict:
+    raw = _legacy_text(path, "catppt")
+    # catppt separates slides with a form feed.
+    slides = [chunk.strip() for chunk in re.split(r"\f+", raw) if chunk.strip()]
+    if len(slides) > 1:
+        pages = [
+            {"page": index, "heading": _heading_for(slide), "text": slide}
+            for index, slide in enumerate(slides, start=1)
+        ]
+        return {"kind": "ppt", "page_count": len(pages), "pages": pages}
+    return _pages_from_text(raw, "ppt")
+
+
 def extract_document(path: Path, file_name: str = "", image_ocr=None) -> dict:
     """Dispatch on the extension. Raises ValueError for anything unsupported."""
     suffix = Path(file_name or path.name).suffix.lower()
@@ -461,8 +581,14 @@ def extract_document(path: Path, file_name: str = "", image_ocr=None) -> dict:
             result = extract_pdf(path, image_ocr=image_ocr)
     elif suffix == ".pptx":
         result = extract_pptx(path)
-    else:
+    elif suffix == ".docx":
         result = extract_docx(path)
+    elif suffix == ".doc":
+        result = extract_doc(path)
+    elif suffix == ".ppt":
+        result = extract_ppt(path)
+    else:
+        result = extract_txt(path)
 
     if not result["pages"]:
         raise ValueError("no readable text found in this document")

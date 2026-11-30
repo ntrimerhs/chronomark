@@ -269,6 +269,14 @@ DOCUMENT_CONTENT_TYPES = {
     "application/pdf",
     "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    # Legacy Word and PowerPoint, plus plain text: the browser reports these
+    # when the file is dragged in, and refusing them at the bucket would leave
+    # the extraction code unreachable.
+    "application/msword",
+    "application/vnd.ms-powerpoint",
+    "application/vnd.ms-office",
+    "text/plain",
+    "text/csv",
     "application/octet-stream",
 }
 

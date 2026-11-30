@@ -43,7 +43,7 @@ import '../../styles/documentsReference.css'
    The file decides what it becomes: PDF/PPTX/DOCX is read as pages, anything
    with sound or pictures is transcribed as audio and frames. */
 
-const DOCUMENT_SUFFIXES = ['.pdf', '.pptx', '.docx']
+const DOCUMENT_SUFFIXES = ['.pdf', '.pptx', '.ppt', '.docx', '.doc', '.txt']
 const AUDIOVISUAL_SUFFIXES = [
   '.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v',
   '.mp3', '.m4a', '.wav', '.aac', '.ogg', '.flac', '.opus',
@@ -1111,6 +1111,14 @@ export default function ChatHome() {
 
   const totalPages = matter?.document?.page_count || 1
   const fileUrl = matter?.document?.file_url ? `${API_BASE_URL}${matter.document.file_url}` : ''
+  const currentPage = (matter?.document?.pages || []).find(
+    (row) => Number(row.page) === Number(page),
+  )
+  const currentPageText = (currentPage?.text || '').replace(/^##\s*/gm, '').trim()
+  // The browser renders a PDF in an iframe. A .docx, .pptx, .doc, .ppt or .txt
+  // arrives as a download instead, so those are shown from the text the
+  // extraction already stored.
+  const framableFile = Boolean(fileUrl) && String(matter?.document?.kind || '').toLowerCase() === 'pdf'
   // The player cannot send an Authorization header, so the URL it loads is the
   // one the API signed for this account, with a clock on it. Building it here
   // from the key is what made a leaked key a permanent link.
@@ -1238,13 +1246,22 @@ export default function ChatHome() {
                     </p>
                   </div>
                 ) : matter.kind === 'document' ? (
-                  fileUrl ? (
+                  // Only a PDF can be framed. A Word file, a slide deck or a
+                  // text file would arrive as a download and leave an empty
+                  // rectangle, so those show the text that was read from them,
+                  // page by page, next to the same pager.
+                  framableFile ? (
                     <iframe
                       key={`${fileUrl}-${page}`}
                       className="ch-page"
                       title={matter.document?.file_name || 'document'}
                       src={`${fileUrl.split('#')[0]}#page=${page}&toolbar=0&navpanes=0&view=FitH`}
                     />
+                  ) : currentPageText ? (
+                    <article className="ch-textpage">
+                      <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>
+                      <pre>{currentPageText}</pre>
+                    </article>
                   ) : (
                     <div className="ch-expired">
                       <strong>The uploaded file has been removed</strong>

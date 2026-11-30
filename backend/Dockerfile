@@ -17,8 +17,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
 # graphviz: `dot` draws the diagrams an answer asks for (a DFA, a tree, a
 # dependency graph) from the DOT text the model writes. Layout by hand is the
 # part that never looks right; this is 4 MB for a solved problem.
+# catdoc: reads the binary Word 97 (.doc) and PowerPoint 97 (.ppt) formats that
+# python-docx and python-pptx cannot open. 300 KB, and it prints one form feed
+# per slide, which is enough to give every slide its own page.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates graphviz \
+    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates graphviz catdoc \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

@@ -1838,6 +1838,33 @@
 .ch-attach.is-on { color: #F3F4F8; background: #1B1B2B; }
 
 .ch-page { flex: 1; width: 100%; height: 100%; min-height: 0; border: 0; background: #F3F4F8; }
+
+/* A Word file, a slide deck or a text file has no page to frame: the pane shows
+   the text that was read from it, which is also the text the answer cites. */
+.ch-textpage {
+  flex: 1;
+  min-height: 0;
+  overflow-y: auto;
+  margin: 0;
+  padding: 22px 24px 40px;
+  background: #0F0F17;
+}
+.ch-textpage h3 {
+  margin: 0 0 14px;
+  font-size: 14px;
+  font-weight: 650;
+  letter-spacing: -0.01em;
+  color: #F3F4F8;
+}
+.ch-textpage pre {
+  margin: 0;
+  white-space: pre-wrap;
+  word-break: break-word;
+  font-family: 'Plus Jakarta Sans', ui-sans-serif, system-ui, sans-serif;
+  font-size: 14px;
+  line-height: 1.75;
+  color: #E7E8F0;
+}
 .ch-video { width: 100%; flex: 1; min-height: 0; background: #000; object-fit: contain; }
 
 .ch-expired { margin: auto; padding: 32px 24px; text-align: center; color: #A7ACBA; font-size: 13px; line-height: 1.65; }
@@ -2698,4 +2725,17 @@
 .ch-plain {
   font-size: 15.2px;
   line-height: 1.72;
+}
+/* ── with the document away, the answer is a column again ────────────────────
+   A 1900px line of prose is not readable, and with nothing on the left the text
+   has no reason to hug one edge. The thread, the answer actions and the composer
+   step into the middle at a width a person can actually read; the background
+   still fills the window, so it reads as a column, not as a panel. */
+.ch-split:not(.has-analysis) .ch-thread,
+.ch-split:not(.has-analysis) .ch-tools,
+.ch-split:not(.has-analysis) .ch-composer {
+  width: 100%;
+  max-width: 880px;
+  margin-left: auto;
+  margin-right: auto;
 }
