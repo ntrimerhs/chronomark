@@ -40,6 +40,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 # The code last: any edit rebuilds this thin layer in seconds.
 COPY . .
 
+# Nothing here needs root: uvicorn, ffmpeg and yt-dlp all parse files a stranger
+# uploaded, so they should not run as the account that can rewrite the image's
+# own files. The entrypoint starts as root only long enough to give the app user
+# the mounted directories, then drops the privileges for the actual process.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin chronomark \
+    && mkdir -p /app/state \
+    && chown -R chronomark:chronomark /app \
+    && chmod +x /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
+
 # The app can take a while to answer the first request (model warmup at
 # startup), so the healthcheck gets a long grace period.
 HEALTHCHECK --interval=30s --timeout=5s --start-period=180s --retries=5 \

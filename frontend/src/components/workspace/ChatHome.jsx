@@ -23,6 +23,7 @@ import AccountDialog from '../common/AccountDialog.jsx'
 import { citationComponents } from '../common/AnswerCitations.jsx'
 import useAuth from '../../hooks/useAuth.js'
 import { displayNameOf } from '../../lib/supabaseClient.js'
+import { protectCurrency } from '../../lib/markdownText.js'
 import { PREF_KEYS, readFlag, readNumber, writePref } from '../../lib/preferences.js'
 import useLibrary from '../../hooks/useLibrary.js'
 import '../../styles/workspaces.css'
@@ -1093,9 +1094,12 @@ export default function ChatHome() {
 
   const totalPages = matter?.document?.page_count || 1
   const fileUrl = matter?.document?.file_url ? `${API_BASE_URL}${matter.document.file_url}` : ''
+  // The player cannot send an Authorization header, so the URL it loads is the
+  // one the API signed for this account, with a clock on it. Building it here
+  // from the key is what made a leaked key a permanent link.
   const videoUrl =
-    matter?.kind === 'video' && matter.video?.file_key && !matter.video.file_expired
-      ? `${API_BASE_URL}/api/video-stream/${matter.video.file_key}`
+    matter?.kind === 'video' && matter.video?.stream_url && !matter.video.file_expired
+      ? `${API_BASE_URL}${matter.video.stream_url}`
       : ''
   // Built once per file, not once per render: a new component identity remounts
   // the whole answer, and the citations under the cursor lose their hover state
@@ -1319,7 +1323,7 @@ export default function ChatHome() {
                             rehypePlugins={REHYPE_PLUGINS}
                             components={markdownComponents}
                           >
-                            {message.text}
+                            {protectCurrency(message.text)}
                           </ReactMarkdown>
                           {message.streaming ? (
                             <span className="ch-caret" aria-hidden="true" />

@@ -10,7 +10,8 @@
 import { BookOpen, Clock } from 'lucide-react'
 import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
 
-const PAGE_RE = /^[\[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
+// "p. 12", "[p. 12]", "(p. 12)" and the same with a trailing bracket.
+const PAGE_RE = /^[[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
 
 function TimeCitation({ seconds, label, onSeek }) {
   return (

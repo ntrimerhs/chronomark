@@ -34,6 +34,11 @@ CHUNK_OVERLAP = 150
 _SCANNED_PAGE_CHARS = 40
 # Vision calls are the slow, paid part; cap how many a single document may OCR.
 _MAX_OCR_PAGES = 15
+# A DOCX/PPTX is a zip: forty compressed megabytes can expand to gigabytes of
+# XML that python-docx/pptx will happily materialise inside a 900 MB container.
+# Nothing a course hands out is longer than this, and a bomb is exactly what the
+# cap is for.
+_MAX_PAGES = int(os.getenv("MAX_DOCUMENT_PAGES", "400") or "400")
 
 SUPPORTED_EXTENSIONS = {".pdf", ".pptx", ".docx"}
 
@@ -237,6 +242,9 @@ def extract_pdf(path: Path, image_ocr=None) -> dict:
     ocr_budget = _MAX_OCR_PAGES
 
     for index, page in enumerate(reader.pages, start=1):
+        if index > _MAX_PAGES:
+            print(f"[Docs] {path.name}: stopping at {_MAX_PAGES} pages")
+            break
         try:
             text = _clean(page.extract_text() or "")
         except Exception:
@@ -274,6 +282,9 @@ def extract_pptx(path: Path) -> dict:
     pages = []
 
     for index, slide in enumerate(presentation.slides, start=1):
+        if index > _MAX_PAGES:
+            print(f"[Docs] {path.name}: stopping at {_MAX_PAGES} slides")
+            break
         blocks = []
         for shape in slide.shapes:
             if not getattr(shape, "has_text_frame", False):
@@ -398,6 +409,11 @@ def extract_figure_images(
             import io
 
             from PIL import Image
+
+            # A PDF can carry a decompression bomb as one page image. PIL warns
+            # above ~89 Mpx by default and only raises past twice that; here the
+            # ceiling is explicit, so the page fails instead of the container.
+            Image.MAX_IMAGE_PIXELS = 40_000_000
 
             with Image.open(io.BytesIO(data)) as image:
                 if max(image.size) > max_side:

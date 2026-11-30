@@ -279,12 +279,17 @@ def upload_stream(
     content_type: str = "video/mp4",
     part_size: int = 8 * 1024 * 1024,
     prefix: str = UPLOAD_KEY_PREFIX,
+    max_bytes: int | None = None,
 ):
     """Upload a stream to R2 with multipart parts, without a local copy.
 
     Reads the object sequentially in part_size chunks, so a request body that
     only supports forward reads (an in-progress upload) can go straight to R2.
     Never seeks the input. Returns {"file_key", "size"}.
+
+    max_bytes is a hard ceiling on what reaches the bucket: the upload is
+    aborted mid-stream when it is crossed, so an oversized or lying client costs
+    one part rather than the whole object.
     """
     prefix = validate_prefix(prefix)
     if not 8 * 1024 * 1024 <= int(part_size) <= 1024 * 1024 * 1024:
@@ -317,6 +322,10 @@ def upload_stream(
                 if not chunk:
                     break
                 size += len(chunk)
+                if max_bytes and size > int(max_bytes):
+                    raise ValueError(
+                        f"upload is larger than {int(max_bytes) // (1024 ** 2)} MB"
+                    )
                 sequence += 1
                 part = client.upload_part(
                     Bucket=R2_BUCKET_NAME,

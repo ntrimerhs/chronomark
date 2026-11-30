@@ -48,13 +48,20 @@ function urlOf(input) {
 }
 
 function isOurApi(url) {
-  if (!url || !BASE) return false
+  if (!url) return false
+  if (url.startsWith('//')) {
+    // Protocol-relative: the browser resolves it to another origin entirely
+    // ("//evil.example/x"), so it is not ours no matter how it starts.
+    return false
+  }
   if (url.startsWith('/')) {
     // A relative call is same-origin, which in development is the Vite proxy
     // and in production is Caddy in front of this same backend.
     return true
   }
-  return url.startsWith(BASE)
+  // An empty base means "the API is this origin", which is the production
+  // default; only an absolute URL can be judged by prefix then.
+  return Boolean(BASE) && url.startsWith(BASE)
 }
 
 export function installAuthFetch() {

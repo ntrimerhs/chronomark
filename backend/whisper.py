@@ -849,7 +849,9 @@ def transcribe_audio_chunks(audio_path, language=None, on_progress=None):
                 result = future.result()
 
                 print(f"\nChunk {index}")
-                print("Text:", result["text"][:80] if result["text"] else "[EMPTY]")
+                # The transcript itself is the user's content: log its shape,
+                # not its words.
+                print("Text:", f"{len(result['text'] or '')} chars" if result["text"] else "[EMPTY]")
                 print("Segments:", len(result["segments"]))
 
                 results[index] = result

@@ -35,6 +35,17 @@ export default function useAuth() {
     session,
     ready,
     enabled: AUTH_ENABLED,
-    signOut: () => supabase?.auth.signOut(),
+    // Leaving is also forgetting: the conversation list cached for this account
+    // is other people's reading history for the next person at this browser.
+    signOut: async () => {
+      try {
+        const { data } = await supabase.auth.getSession()
+        const id = data?.session?.user?.id
+        if (id) window.localStorage.removeItem(`cm.conversations.${id}`)
+      } catch {
+        /* a cache that will not clear must not block the sign-out */
+      }
+      return supabase?.auth.signOut()
+    },
   }
 }

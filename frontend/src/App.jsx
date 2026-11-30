@@ -1,11 +1,11 @@
 import './App.css'
 import PulseLanding from './components/PulseLanding.jsx'
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
-import Form from './components/Form.jsx';
 import PulseHeader from './components/PulseHeader.jsx';
 import AuthPage from './components/AuthPage.jsx';
 import AuthCallback from './components/AuthCallback.jsx';
 import RequireAuth from './components/RequireAuth.jsx';
+import ResetPasswordPage from './components/ResetPasswordPage.jsx';
 import ChatHome from './components/workspace/ChatHome.jsx';
 
 /* /workspaces carries all three states of an analysis in one address: no
@@ -53,9 +53,15 @@ function App() {
         <Route path='/terms' element={<TermsPage />}/>
         <Route path='/register' element={<AuthPage mode='signup' />}/>
         <Route path='/login' element={<AuthPage mode='signin' />}/>
+        {/* The recovery link Supabase mails lands here. The page existed but was
+            never routed, so "forgot my password" went to a blank screen and
+            there was no way back into the account. */}
+        <Route path='/reset-password' element={<ResetPasswordPage />}/>
         {/* Where Google and GitHub come back to: the session is already in
             localStorage by the time this renders, it only forwards to ?next. */}
         <Route path='/auth/callback' element={<AuthCallback />}/>
+        {/* A wrong address is a page, not a blank screen. */}
+        <Route path='*' element={<Navigate to='/' replace />}/>
         {/* The analysis carries no footer: it ends in a conversation, and a
             footer under it only pushes the composer up. It is behind RequireAuth
             -- an account is what pays for the OCR, the transcription and the
