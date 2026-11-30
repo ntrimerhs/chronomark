@@ -11,7 +11,12 @@ export const PREF_KEYS = {
 }
 
 export function readNumber(key, fallback, min, max) {
-  const raw = Number(window.localStorage.getItem(key))
+  // getItem returns null when nothing is stored, and Number(null) is 0, which is
+  // finite: a missing preference read as "the smallest allowed value" and then
+  // got written back, so every new reader opened the narrow pane.
+  const stored = window.localStorage.getItem(key)
+  if (stored === null || stored === '') return fallback
+  const raw = Number(stored)
   if (!Number.isFinite(raw)) return fallback
   return Math.min(max, Math.max(min, raw))
 }
