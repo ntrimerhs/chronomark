@@ -28,10 +28,13 @@ async function accessToken() {
 }
 
 function isOurApi(url) {
-  if (!url || !BASE) return false
+  if (!url) return false
+  // Protocol-relative URLs resolve to another origin entirely, so they are not
+  // ours however relative they look.
+  if (url.startsWith('//')) return false
   // A relative call is same-origin: the Vite proxy in development, Caddy in
-  // production. Anything else is a third party and keeps its own headers.
-  return url.startsWith('/') || url.startsWith(BASE)
+  // production. An empty base means the API is this same origin.
+  return url.startsWith('/') || (Boolean(BASE) && url.startsWith(BASE))
 }
 
 export function installAuthAxios() {

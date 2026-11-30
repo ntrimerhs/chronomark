@@ -25,7 +25,9 @@ from whisper import (
 )
 import base64
 import asyncio
+import hashlib
 import json
+from urllib.parse import urlparse
 import math
 import uuid
 import jobs as job_store
@@ -39,6 +41,7 @@ import auth_guard
 from llama import (
     ask_llama,
     ask_document,
+    ascii_to_dot,
     ChapterMarkerStream,
     complete_with_continuation,
     split_chapter_marker,
@@ -159,12 +162,22 @@ def _is_chapter_continue(text: str) -> bool:
 # A question about the material as a whole. These used to be answered from
 # whatever retrieval returned for the word "summary": on the 85-page handout that
 # was 35 pages with holes in them (8-21, 25-34, 38-44, 55-63, 73-82 absent), so
-# the answer skipped half the document and still read as complete. The same
-# mistake made "summarize" mean "read the first two pages of chapter one".
+# the answer skipped half the document and still read as complete.
+#
+# They are answered from the whole document in ONE reply. The walk section by
+# section was tried and it worked, but a long handout became twenty presses of
+# "next"; the reader asked for one answer that keeps the depth, not for a pager.
 _COVERAGE_PHRASES = (
     "summarize",
+    "summarise",
     "summary",
+    "analyze",
+    "analyse",
     "overview",
+    "explain this document",
+    "explain the document",
+    "explain this pdf",
+    "explain the pdf",
     "entire video",
     "entire document",
     "whole video",
@@ -185,6 +198,7 @@ _COVERAGE_PHRASES = (
     "σύνοψη",
     "συνοψ",
     "ανάλυσ",
+    "εξήγησέ μου το έγγραφο",
     "ολόκληρο",
     "όλο το βίντεο",
     "όλο το έγγραφο",
@@ -213,8 +227,14 @@ def _fold(text) -> str:
 _COVERAGE_FOLDED = tuple(_fold(phrase) for phrase in _COVERAGE_PHRASES)
 
 
+def _asks_about_the_material(text: str) -> bool:
+    """A question about the material as a whole, answered from all of it."""
+    lowered = _fold(text)
+    return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
+
+
 def _wants_full_coverage(text: str) -> bool:
-    """True when the question is about the whole material, not one spot in it."""
+    """Kept for the video path: a video summary is always the whole transcript."""
     lowered = _fold(text)
     return any(phrase in lowered for phrase in _COVERAGE_FOLDED)
 
@@ -1143,14 +1163,36 @@ _warm_models()
 # network failure instead of "sign in first".
 app.add_middleware(auth_guard.AuthGateMiddleware)
 
-# CORS is open here to simplify local frontend/backend integration.
-# In production this should be restricted to known frontend origins.
+# Who may call this API from a browser. The old answer was "*", which with
+# allow_credentials=True made every site on the internet able to read any
+# response, including signed document bytes. Auth here is a bearer token, not a
+# cookie, so the practical risk was low -- but "open to everyone" was never the
+# intent, and the comment above it said so for two years.
+_CORS_ORIGINS = [
+    origin.strip()
+    for origin in (
+        os.getenv(
+            "CORS_ORIGINS",
+            ",".join(
+                (
+                    os.getenv("PUBLIC_SITE_ORIGIN", "https://chronomark.0digital.xyz"),
+                    "https://chronomark.0digital.xyz",
+                    "http://localhost:5173",
+                    "http://127.0.0.1:5173",
+                    "http://localhost:8080",
+                    "http://127.0.0.1:8080",
+                )
+            ),
+        )
+    ).split(",")
+    if origin.strip()
+]
 app.add_middleware(
     CORSMiddleware,
-    allow_origins=['*'],
-    allow_credentials=True,
-    allow_methods=['*'],
-    allow_headers=['*'],
+    allow_origins=_CORS_ORIGINS,
+    allow_credentials=False,
+    allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+    allow_headers=["Authorization", "Content-Type", "Accept"],
 )
 
 # API answers are JSON and text, which is exactly what compresses well. Caddy
@@ -2180,7 +2222,7 @@ class SignupRequest(BaseModel):
 
 
 @app.post('/auth/signup')
-async def auth_signup(req: SignupRequest):
+async def auth_signup(req: SignupRequest, request: Request):
     """Create an account that is already confirmed.
 
     Supabase's own sign-up mails a confirmation link, and this project has no
@@ -2189,7 +2231,12 @@ async def auth_signup(req: SignupRequest):
     is the whole reason this endpoint exists. It issues no token: the browser
     still signs in with the public key afterwards, so nothing is trusted here
     that was not proven there.
+
+    It is the one unauthenticated write in the API, so the whole deployment gets
+    a budget of new accounts per hour. Thirty is generous for a product with a
+    handful of students and useless for an account factory.
     """
+    _anonymous_budget("signup", 30, 3600)
     import requests as http
 
     base = (os.environ.get("SUPABASE_URL") or "").rstrip("/")
@@ -2266,7 +2313,18 @@ async def download_youtube(
     if not url:
         raise HTTPException(status_code=400, detail="No URL provided")
 
-    if not _re.search(r"(youtube\.com|youtu\.be)", url):
+    # A substring test is not a URL test: "http://youtube.com@169.254.169.254/"
+    # contains youtube.com and points at the metadata service. yt-dlp would fetch
+    # it with its generic extractor and read the answer back to us through the
+    # job status. Parse the URL and judge the host.
+    parsed = urlparse(url if "://" in url else f"https://{url}")
+    host = (parsed.hostname or "").strip().lower()
+    if parsed.scheme not in ("http", "https") or parsed.username or parsed.password:
+        raise HTTPException(status_code=400, detail="URL does not look like a YouTube link")
+    if not any(
+        host == domain or host.endswith("." + domain)
+        for domain in ("youtube.com", "youtu.be", "youtube-nocookie.com")
+    ):
         raise HTTPException(status_code=400, detail="URL does not look like a YouTube link")
 
     job_id = str(uuid.uuid4())
@@ -2351,8 +2409,16 @@ async def create_upload_file(
         raise HTTPException(status_code=503, detail=str(scope_error))
 
     try:
-        # FastAPI has fully spooled the multipart body by the time this runs,
-        # so the underlying file object is complete and readable.
+        # Refuse before reading a byte when the size is already known, then keep
+        # counting as it streams: FastAPI has spooled the body to disk by now,
+        # but a client that lies about Content-Length must still not fill the
+        # bucket (or this container's /tmp) with a 20 GB "lecture".
+        declared = int(request.headers.get("content-length") or 0)
+        if declared and declared > MAX_VIDEO_BYTES + 1024 * 1024:
+            raise HTTPException(
+                status_code=413,
+                detail=f"Recording is larger than {MAX_VIDEO_BYTES // (1024 ** 3)} GB",
+            )
         file_upload.file.seek(0)
         uploaded = await run_in_threadpool(
             r2_service.upload_stream,
@@ -2361,6 +2427,7 @@ async def create_upload_file(
             content_type,
             8 * 1024 * 1024,
             video_prefix,
+            MAX_VIDEO_BYTES,
         )
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
@@ -2532,13 +2599,26 @@ async def api_process_video(
 
 
 @app.get('/api/video-stream/{file_key:path}')
-async def api_video_stream(file_key: str):
-    """302 to a fresh presigned URL, so the player never holds an expired one."""
+async def api_video_stream(
+    file_key: str, request: Request, expires: str = "", sig: str = ""
+):
+    """302 to a fresh presigned URL, so the player never holds an expired one.
+
+    A <video> cannot send an Authorization header, so the URL carries a
+    signature minted by /api/videos for the account that owns the file. The key
+    alone is no longer enough: it used to be a capability that never expired and
+    survived sign-out.
+    """
     try:
         key = r2_service.validate_file_key(file_key)
-        download_url = generate_presigned_download_url(key, expires_in=3600)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    if not auth_guard.key_signature_valid(key, expires, sig):
+        user_id = getattr(request.state, "user_id", None)
+        if not user_id or not user_scope.owns("videos", user_id, key):
+            raise HTTPException(status_code=403, detail="This link has expired. Reload the chat.")
+    try:
+        download_url = generate_presigned_download_url(key, expires_in=3600)
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error))
     # Every player load counts as "someone is watching", which also cancels a
@@ -2575,19 +2655,61 @@ R2_SWEEP_SECONDS = float(os.getenv("R2_SWEEP_SECONDS", "120") or "120")
 VIDEO_RETENTION_MINUTES = float(os.environ.get("VIDEO_RETENTION_MINUTES", "60") or "60")
 _RELEASE_GRACE_SECONDS = 30.0
 
-_VIDEO_LAST_SEEN = {}
-_VIDEO_RELEASED_AT = {}
-_PRESENCE_LOCK = threading.Lock()
+# Who is watching a recording, shared between processes.
+#
+# This used to be two module-level dicts, which broke the moment the app ran in
+# more than one process: the API handled the page and wrote its dict, while each
+# worker imported `main` and swept the bucket with an empty one. A worker has no
+# idea a student is watching, so it treated the upload time as "last seen" and
+# deleted the file an hour after it arrived, mid-lecture. One small file per key
+# instead: no shared lock, no lost updates between processes, and the sweeper
+# finally sees what the API saw.
+PRESENCE_DIR = BASE_DIR / "state" / "presence"
+PRESENCE_DIR.mkdir(parents=True, exist_ok=True)
+
+
+def _presence_path(file_key: str) -> Path:
+    digest = hashlib.sha1(file_key.encode("utf-8")).hexdigest()
+    return PRESENCE_DIR / digest[:32]
+
+
+def _read_presence(file_key: str) -> dict:
+    path = _presence_path(file_key)
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+        return data if isinstance(data, dict) else {}
+    except (OSError, ValueError):
+        return {}
+
+
+def _write_presence(file_key: str, data: dict) -> None:
+    path = _presence_path(file_key)
+    tmp = path.with_suffix(".tmp")
+    try:
+        tmp.write_text(json.dumps(data), encoding="utf-8")
+        tmp.replace(path)
+    except OSError as error:
+        print(f"[R2] presence write failed: {error}")
 
 
 def _touch_video_presence(file_key: str, active: bool = True) -> None:
     now = time.time()
-    with _PRESENCE_LOCK:
-        if active:
-            _VIDEO_LAST_SEEN[file_key] = now
-            _VIDEO_RELEASED_AT.pop(file_key, None)
-        else:
-            _VIDEO_RELEASED_AT[file_key] = now
+    data = _read_presence(file_key)
+    data["file_key"] = file_key
+    if active:
+        data["seen"] = now
+        data.pop("released", None)
+    else:
+        data.setdefault("seen", now)
+        data["released"] = now
+    _write_presence(file_key, data)
+
+
+def _forget_presence(file_key: str) -> None:
+    try:
+        _presence_path(file_key).unlink(missing_ok=True)
+    except OSError:
+        pass
 
 
 def _documents_by_file_key() -> dict:
@@ -2619,16 +2741,15 @@ def _expire(entry: dict, reason: str, documents: dict) -> bool:
             _save_document(document)
         except Exception as error:
             print(f"[R2] could not mark {document.get('doc_id')} as expired: {error}")
-    with _PRESENCE_LOCK:
-        _VIDEO_LAST_SEEN.pop(key, None)
-        _VIDEO_RELEASED_AT.pop(key, None)
+    for record in video_registry.all_records():
+        if key in (record.get("file_keys") or []):
+            # The recording's record stays: the transcript is what answers.
+            video_registry.mark_file_expired(record.get("video_id"))
+    _forget_presence(key)
     return True
 
 
 def _r2_retention_sweeper():
-    # Objects already in the bucket when this starts begin their clock at their
-    # upload time, so an old pile ages out instead of living forever.
-    seeded = False
     while True:
         time.sleep(R2_SWEEP_SECONDS)
         try:
@@ -2636,17 +2757,6 @@ def _r2_retention_sweeper():
         except Exception as error:
             print(f"[R2] retention listing failed (retrying): {error}")
             continue
-
-        if not seeded:
-            with _PRESENCE_LOCK:
-                for entry in objects:
-                    if entry["key"].startswith(r2_service.UPLOAD_KEY_PREFIX):
-                        _VIDEO_LAST_SEEN.setdefault(entry["key"], entry["last_modified"])
-            seeded = True
-            print(
-                f"[R2] retention read {len(objects)} object(s), "
-                f"max age {R2_MAX_AGE_HOURS:g}h"
-            )
 
         now = time.time()
         documents = _documents_by_file_key()
@@ -2661,17 +2771,22 @@ def _r2_retention_sweeper():
             alive.append(entry)
 
         # 2. a video whose player has gone
+        #
+        # Only a recorded heartbeat can expire a video early. An object with no
+        # presence file at all is left to the hard cap: "nobody told us" is not
+        # the same as "nobody is watching", and the sweeper that runs in a worker
+        # process will never hear about a player.
         for entry in list(alive):
             key = entry["key"]
             if not key.startswith(r2_service.UPLOAD_KEY_PREFIX):
                 continue
-            with _PRESENCE_LOCK:
-                seen = _VIDEO_LAST_SEEN.get(key, entry["last_modified"])
-                released_at = _VIDEO_RELEASED_AT.get(key)
-            if released_at is not None and now - released_at >= _RELEASE_GRACE_SECONDS:
-                reason = f"the player left {int(now - released_at)}s ago"
-            elif now - seen > VIDEO_RETENTION_MINUTES * 60:
-                reason = f"no viewer for {int((now - seen) / 60)} min"
+            presence = _read_presence(key)
+            seen = presence.get("seen")
+            released_at = presence.get("released")
+            if released_at is not None and now - float(released_at) >= _RELEASE_GRACE_SECONDS:
+                reason = f"the player left {int(now - float(released_at))}s ago"
+            elif seen and now - float(seen) > VIDEO_RETENTION_MINUTES * 60:
+                reason = f"no viewer for {int((now - float(seen)) / 60)} min"
             else:
                 continue
             if _expire(entry, reason, documents):
@@ -2684,8 +2799,7 @@ def _r2_retention_sweeper():
             def priority(entry):
                 if not entry["key"].startswith(r2_service.UPLOAD_KEY_PREFIX):
                     return 2
-                with _PRESENCE_LOCK:
-                    return 1 if entry["key"] in _VIDEO_LAST_SEEN else 0
+                return 1 if _read_presence(entry["key"]).get("seen") else 0
 
             reason = f"storage over {R2_MAX_BYTES / 1024 ** 3:.1f} GB"
             for entry in sorted(alive, key=lambda e: (priority(e), e["last_modified"])):
@@ -2697,6 +2811,12 @@ def _r2_retention_sweeper():
 
 def _start_retention_sweeper():
     if not r2_service.R2_BUCKET_NAME:
+        return
+    # One sweeper for the deployment, not one per process. The worker imports
+    # this module to run jobs, and a sweeper in every worker meant three of them
+    # racing over the same bucket with three different opinions about who is
+    # watching. The API owns retention; workers set RETENTION_SWEEPERS=0.
+    if os.getenv("RETENTION_SWEEPERS", "1").strip() == "0":
         return
     threading.Thread(
         target=_r2_retention_sweeper, name="r2-retention", daemon=True
@@ -2773,18 +2893,25 @@ if ARTIFACT_RETENTION_DAYS > 0:
 
 
 @app.get('/api/video-presence/{file_key:path}')
-async def api_video_presence(file_key: str, active: bool = True):
+async def api_video_presence(file_key: str, request: Request, active: bool = True):
     """Presence beacon from the video page.
 
     The frontend calls this once a minute while the page is open (active=1)
     and once when the user leaves or closes the tab (active=0). GET on
     purpose: a simple request needs no CORS preflight, so it also survives
     page unload via fetch keepalive.
+
+    It needs a signed-in owner. This writes the flag that lets the retention
+    sweeper delete the object, so an anonymous caller with a guessed key could
+    destroy someone else's recording with a single request.
     """
+    user_id = _current_user(request)
     try:
         key = r2_service.validate_file_key(file_key)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    if not user_scope.owns("videos", user_id, key):
+        raise HTTPException(status_code=404, detail="No such recording")
     _touch_video_presence(key, active=active)
     return {
         "file_key": key,
@@ -2815,6 +2942,10 @@ def _process_r2_video_job(job_id, file_key, display_name, video_id, start_time, 
         return
     try:
         _set_job_status(job_id, status="processing", stage="preparing", progress=5)
+        # Processing counts as a viewer. A 90 minute lecture takes longer than
+        # the no-viewer window, and the file is being read right now: without
+        # this the sweeper would delete the source mid-transcription.
+        _touch_video_presence(file_key, active=True)
         # Multi-video mode: nothing is wiped. Every video owns
         # audio/<video_id>.wav, frames/<video_id>/ and its own Qdrant points
         # (keyed by video_id), so concurrent uploads coexist.
@@ -3013,7 +3144,11 @@ def _ask_impl(req: Question):
 
         _ensure_text_artifacts(current_video_id)
 
-        summary_mode = _is_summary_request(question) or _wants_full_coverage(question)
+        summary_mode = (
+            _is_summary_request(question)
+            or _asks_about_the_material(question)
+            or _wants_full_coverage(question)
+        )
         answer_language = _detect_question_language(question)
 
         if summary_mode:
@@ -3120,7 +3255,9 @@ def _ask_impl(req: Question):
             for text in [(r.payload.get("text") or "").strip()]
             if text
         )
-        print("Context:", context)
+        # Lengths, never content: the transcript is the most sensitive thing
+        # this app holds, and stdout lands in `docker logs` with no retention.
+        print(f"[Ask] context {len(context)} chars, video {video_id}")
 
         if summary_mode and context:
             answer_language = _detect_transcript_language(context)
@@ -3190,7 +3327,7 @@ def _ask_impl(req: Question):
             + (", 1 fallback added" if used_fallback else "")
         )
 
-        print(answer)
+        print(f"[Ask] answer {len(answer or '')} chars")
 
         max_response_timestamps = 8  # hard cap so a very long tail of similar scores can't return everything
 
@@ -3404,6 +3541,85 @@ def _kept_document(doc_id: str):
         return candidate
     return None
 
+
+# A PDF rendering of an office file, so the pane can show the document itself.
+# Kept apart from the originals: `_kept_document` globs `<id>.*` and would
+# otherwise hand the preview back as if it were the upload.
+DOC_PREVIEWS_DIR = DOCS_DIR / "previews"
+DOC_PREVIEWS_DIR.mkdir(parents=True, exist_ok=True)
+
+PREVIEW_SUFFIXES = {".docx", ".doc", ".pptx", ".ppt"}
+
+
+def _preview_pdf_path(doc_id: str) -> Path:
+    safe = re.sub(r"[^A-Za-z0-9._-]", "", str(doc_id or ""))
+    return DOC_PREVIEWS_DIR / f"{safe}.pdf"
+
+
+def _convert_to_preview(source: Path, doc_id: str, file_name: str = "") -> dict | None:
+    """Render an office file to PDF with LibreOffice, if the format needs it.
+
+    Word and PowerPoint cannot be framed by a browser: the browser downloads
+    them. One conversion at ingest, in the worker, and the viewer gets a PDF that
+    looks like the file the student uploaded, pagination included.
+    """
+    import subprocess
+    import tempfile
+
+    suffix = Path(file_name or source.name).suffix.lower()
+    if suffix not in PREVIEW_SUFFIXES:
+        return None
+
+    target = _preview_pdf_path(doc_id)
+    if not target.is_file():
+        with tempfile.TemporaryDirectory(dir=str(job_store.UPLOAD_DIR)) as work:
+            profile = Path(work) / "lo-profile"
+            started = time.time()
+            try:
+                completed = subprocess.run(
+                    [
+                        "soffice",
+                        "--headless",
+                        "--norestore",
+                        "--nolockcheck",
+                        "--nodefault",
+                        f"-env:UserInstallation=file://{profile}",
+                        "--convert-to",
+                        "pdf",
+                        "--outdir",
+                        work,
+                        str(source),
+                    ],
+                    capture_output=True,
+                    timeout=240,
+                    check=False,
+                )
+            except FileNotFoundError as error:
+                raise RuntimeError("LibreOffice is not installed on this server") from error
+            except subprocess.TimeoutExpired as error:
+                raise RuntimeError("the conversion took too long") from error
+
+            produced = sorted(Path(work).glob("*.pdf"))
+            if completed.returncode != 0 or not produced:
+                detail = (completed.stderr or b"").decode("utf-8", "replace").strip()[:200]
+                raise RuntimeError(f"conversion failed: {detail or 'no PDF produced'}")
+            shutil.copyfile(produced[0], target)
+        print(
+            f"[Preview] {file_name or doc_id}: {target.stat().st_size // 1024} KB "
+            f"in {time.time() - started:.1f}s"
+        )
+
+    # How many pages the rendering has, so the pager counts the pages the reader
+    # can actually turn instead of the sections the text was split into.
+    pages = 0
+    try:
+        from pypdf import PdfReader
+
+        pages = len(PdfReader(str(target)).pages)
+    except Exception as error:  # noqa: BLE001 - a count is not worth a failure
+        print(f"[Preview] could not count pages: {error}")
+    return {"ready": True, "pages": pages}
+
 # Conversation history, per document. One JSON file per document holding every
 # chat and its messages, so reopening a document shows the conversations the
 # student actually had instead of a blank panel. Same shape as the other stores:
@@ -3412,11 +3628,18 @@ CHATS_DIR = BASE_DIR / "chats"
 CHATS_DIR.mkdir(parents=True, exist_ok=True)
 
 MAX_DOCUMENT_BYTES = 40 * 1024 * 1024
+# A recording is sampled video, not a film library: 2 GB is a two hour lecture at
+# a generous bitrate. The ceiling exists so one account cannot fill the bucket
+# (or this container's /tmp) with a single request.
+MAX_VIDEO_BYTES = int(float(os.getenv("MAX_VIDEO_GB", "2") or "2") * 1024 ** 3)
 
 _DOCUMENT_CONTENT_TYPES = {
     ".pdf": "application/pdf",
     ".pptx": "application/vnd.openxmlformats-officedocument.presentationml.presentation",
     ".docx": "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    ".doc": "application/msword",
+    ".ppt": "application/vnd.ms-powerpoint",
+    ".txt": "text/plain",
 }
 
 
@@ -3482,6 +3705,155 @@ class DocumentStudyRequest(BaseModel):
     doc_id: str
     count: int | None = None
     language: str | None = None
+
+
+# --- diagrams ----------------------------------------------------------------
+# A DFA, a tree, a dependency graph: an answer about structure is a picture, and
+# drawn prose is worse than both. The model writes Graphviz DOT (a format it has
+# seen a million times), `dot` computes the layout, and the browser receives a
+# plain SVG. Layout is the part that is hard to get right by hand, which is
+# exactly the part Graphviz already solved.
+DIAGRAM_MAX_CHARS = 8000
+DIAGRAM_MAX_BYTES = 512 * 1024
+DIAGRAM_TIMEOUT_SECONDS = 8
+DIAGRAM_CACHE_DIR = BASE_DIR / "state" / "diagrams"
+DIAGRAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# DOT can fetch files and embed images, and an answer is model output: none of
+# that belongs on this server. Only plain labels, shapes and edges survive. A
+# DOT graph has no use for "<" (arrows are "->"), and it is the character every
+# HTML-like label starts with, so it is refused outright.
+_DIAGRAM_FORBIDDEN = (
+    "<",
+    "image=",
+    "shapefile=",
+    "fontfile=",
+    "fontname=",
+    "href=",
+    "url=",
+    "!include",
+)
+
+
+class DiagramRequest(BaseModel):
+    dot: str
+
+
+class AsciiDiagramRequest(BaseModel):
+    text: str
+
+
+def _diagram_dot_or_raise(source: str) -> str:
+    """The DOT text, or 400. Refuses everything that is not a drawing."""
+    text = (source or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="No diagram source")
+    if len(text) > DIAGRAM_MAX_CHARS:
+        raise HTTPException(status_code=413, detail="Diagram source is too large")
+    lowered = text.lower()
+    if "digraph" not in lowered and "graph" not in lowered:
+        raise HTTPException(status_code=400, detail="Not a Graphviz graph")
+    for token in _DIAGRAM_FORBIDDEN:
+        if token in lowered:
+            raise HTTPException(status_code=400, detail=f"Diagram may not use {token.strip('= <')}")
+    if lowered.count("->") + lowered.count("--") > 200:
+        raise HTTPException(status_code=413, detail="Diagram has too many edges")
+    return text
+
+
+def _render_diagram(source: str) -> str:
+    """DOT in, SVG out. Cached by hash: the same answer redraws for free."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    cached = DIAGRAM_CACHE_DIR / f"{digest}.svg"
+    if cached.is_file():
+        try:
+            return cached.read_text(encoding="utf-8")
+        except OSError:
+            pass
+
+    import subprocess
+
+    try:
+        completed = subprocess.run(
+            ["dot", "-Tsvg", "-Gfontname=Helvetica", "-Nfontname=Helvetica",
+             "-Efontname=Helvetica"],
+            input=source.encode("utf-8"),
+            capture_output=True,
+            timeout=DIAGRAM_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="Graphviz is not installed") from error
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(status_code=504, detail="Diagram took too long to draw") from error
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()[:300]
+        raise HTTPException(status_code=400, detail=f"Could not draw that diagram: {detail}")
+    svg = (completed.stdout or b"").decode("utf-8", "replace")
+    if len(svg.encode("utf-8")) > DIAGRAM_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Diagram is too large")
+    # dot does not run scripts, but the output is handed to a browser: refuse
+    # anything that could, rather than trusting the graph to be dull.
+    lowered = svg.lower()
+    for token in ("<script", "javascript:", "onload=", "onclick="):
+        if token in lowered:
+            raise HTTPException(status_code=400, detail="Refusing an unsafe diagram")
+    try:
+        cached.write_text(svg, encoding="utf-8")
+    except OSError as error:
+        print(f"[Diagram] cache write failed: {error}")
+    return svg
+
+
+@app.post("/api/diagram")
+async def api_diagram(req: DiagramRequest, request: Request):
+    """DOT to SVG, for the diagrams an answer draws.
+
+    Authenticated like every other paid path: rendering is cheap, but this is a
+    subprocess, and an open one is a stranger's CPU.
+    """
+    _current_user(request)
+    source = _diagram_dot_or_raise(req.dot)
+    svg = await run_in_threadpool(_render_diagram, source)
+    return {"svg": svg}
+
+
+@app.post("/api/diagram/from-ascii")
+async def api_diagram_from_ascii(req: AsciiDiagramRequest, request: Request):
+    """Redraw a character drawing as a real diagram.
+
+    The prompt tells the model never to draw a tree with pipes, and mostly it
+    listens. This is the net for when it does not: the block is sent here, a
+    small call turns it into DOT, dot draws it, and the reader sees the picture.
+    """
+    _current_user(request)
+    drawing = (req.text or "").strip()
+    if not drawing:
+        raise HTTPException(status_code=400, detail="No drawing")
+    if len(drawing) > 2000:
+        raise HTTPException(status_code=413, detail="Drawing is too large")
+
+    digest = hashlib.sha256(("ascii:" + drawing).encode("utf-8")).hexdigest()
+    cached = DIAGRAM_CACHE_DIR / f"{digest}.dot"
+    dot = ""
+    if cached.is_file():
+        try:
+            dot = cached.read_text(encoding="utf-8")
+        except OSError:
+            dot = ""
+    if not dot:
+        try:
+            dot = await run_in_threadpool(ascii_to_dot, drawing)
+        except Exception as error:  # noqa: BLE001 - the drawings are optional
+            raise HTTPException(status_code=502, detail=f"Could not read the drawing: {error}")
+        dot = _diagram_dot_or_raise(dot)
+        try:
+            cached.write_text(dot, encoding="utf-8")
+        except OSError as error:
+            print(f"[Diagram] cache write failed: {error}")
+    svg = await run_in_threadpool(_render_diagram, dot)
+    return {"svg": svg, "dot": dot}
 
 
 def _origin_matches(origin: str, patterns: list) -> bool:
@@ -3636,9 +4008,36 @@ def _current_user(request) -> str:
     return str(user_id)
 
 
+_ANON_BUDGET_LOCK = threading.Lock()
+_ANON_BUDGET_HITS: dict[str, list[float]] = {}
+
+
+def _anonymous_budget(scope: str, limit: int, window: float) -> None:
+    """A ceiling for the routes nobody has to sign in for.
+
+    There is exactly one of them that writes anything (sign-up), and it uses the
+    service key. Without a limit it is an account factory that can be pointed at
+    the AI endpoints afterwards. Per-process, which is the honest bound for a
+    two-process deployment.
+    """
+    now = time.time()
+    with _ANON_BUDGET_LOCK:
+        hits = _ANON_BUDGET_HITS.setdefault(scope, [])
+        cutoff = now - window
+        while hits and hits[0] < cutoff:
+            hits.pop(0)
+        if len(hits) >= limit:
+            retry = max(1, int(window - (now - hits[0])) + 1)
+            raise HTTPException(
+                status_code=429,
+                detail="Too many requests. Try again later.",
+                headers={"Retry-After": str(retry)},
+            )
+        hits.append(now)
+
+
 def _owned_document(doc_id: str, user_id: str, allow_purged: bool = False) -> dict:
     """The document, but only if this account uploaded it.
-
     Someone else's document answers exactly like a document that does not
     exist: 404, not 403. A 403 would confirm the id is real, which is the one
     bit an enumerating client is after.
@@ -4165,6 +4564,18 @@ def _process_document_job(
         print(f"[Docs] indexed {len(embeddings)} page chunks for {doc_id}")
 
         _set_job_status(job_id, status="processing", stage="finalizing", progress=90)
+        # A Word file or a deck has no page a browser can draw. LibreOffice turns
+        # it into one PDF that looks like the file, and the pane frames that: the
+        # reader sees the handout, not a transcription of it.
+        preview_ready = False
+        preview_pages = 0
+        try:
+            preview = _convert_to_preview(Path(temp_path), doc_id, file_name)
+            if preview:
+                preview_ready = True
+                preview_pages = int(preview.get("pages") or 0)
+        except Exception as preview_error:  # noqa: BLE001 - a preview is optional
+            print(f"[Preview] {file_name}: {preview_error}")
         document = {
             "doc_id": doc_id,
             # Whose library this belongs to. Every read is checked against it.
@@ -4176,6 +4587,9 @@ def _process_document_job(
             "indexed_pages": sorted({p["page"] for p in extracted["pages"]}),
             "chunk_count": len(chunks),
             "figure_count": len(figure_blocks),
+            # True when a PDF rendering of the original exists beside the text.
+            "preview_pdf": preview_ready,
+            "preview_pages": preview_pages,
             "created_at": time.time(),
             # Stored once here so every later answer, quiz and flashcard follows
             # the document's own language instead of the question's.
@@ -4207,6 +4621,7 @@ def _process_document_job(
                 "indexed_pages": document["indexed_pages"],
                 "chunk_count": len(chunks),
                 "figure_count": len(figure_blocks),
+                "preview_pdf": bool(document.get("preview_pdf")),
                 "total_time_sec": round(total_time, 1),
             },
         )
@@ -4219,10 +4634,11 @@ def _process_document_job(
             Path(temp_path).unlink(missing_ok=True)
         except OSError:
             pass
-        try:
-            _JOB_SLOTS.release()
-        except ValueError:
-            pass
+        # Release the slot this job actually took. It used to release the video
+        # gate instead, so document jobs slowly starved themselves of permits
+        # (every upload after the third waited 15 minutes and failed) while
+        # quietly raising the limit on concurrent ffmpeg decodes.
+        _DOC_JOB_SLOTS.release()
 
 
 @app.post("/api/upload-document")
@@ -4231,6 +4647,12 @@ async def api_upload_document(
 ):
     """Accept a PDF/PPTX/DOCX, store it in R2, then parse and index it."""
     user_id = _current_user(request)
+    # FastAPI spools the body before this runs, so the cheapest place to refuse
+    # an oversized file is the length the client declared. The counting check
+    # further down still guards a client that declares nothing.
+    declared = int(request.headers.get("content-length") or 0)
+    if declared and declared > MAX_DOCUMENT_BYTES + 1024 * 1024:
+        raise HTTPException(status_code=413, detail="Document is larger than 40 MB")
     try:
         document_prefix = user_scope.directory("documents", user_id)
     except (ValueError, RuntimeError) as scope_error:
@@ -4435,7 +4857,13 @@ def _document_file_url(document: dict):
             print(f"[Docs] could not mark {document.get('doc_id')} expired: {error}")
         return None
     if _document_cors_available():
-        return f"/api/document-stream/{document.get('file_key')}"
+        # The signed fragment is what lets a viewer load this without headers;
+        # minting it here keeps the URL bound to this authenticated request.
+        try:
+            signature = auth_guard.sign_key(document.get("file_key"))
+        except RuntimeError:
+            signature = ""
+        return f"/api/document-stream/{document.get('file_key')}?{signature}"
     return (
         f"/api/document-file/{document['doc_id']}"
         f"?{auth_guard.sign_media(document['doc_id'])}"
@@ -4577,8 +5005,14 @@ async def api_conversation_update(chat_id: str, req: ConversationUpdate, request
     if req.title and req.title.strip():
         record = conversations.rename(chat_id, user_id, req.title)
     if req.document_id:
+        # Binding a file the caller does not own would put another account's id
+        # in this chat's header, and every route that later trusts the bound id
+        # would inherit the mistake.
+        _owned_document(req.document_id, user_id, allow_purged=True)
         record = conversations.attach(chat_id, user_id, "document", req.document_id) or record
     if req.video_id:
+        if not video_registry.is_owner(req.video_id, user_id):
+            raise HTTPException(status_code=404, detail="Recording not found")
         record = conversations.attach(chat_id, user_id, "video", req.video_id) or record
     if req.pinned is not None:
         record = conversations.set_pinned(chat_id, user_id, req.pinned) or record
@@ -4668,6 +5102,29 @@ async def api_list_videos(request: Request):
         keys = record.get("file_keys") or []
         original = r2_service.display_name_for_key(keys[-1]) if keys else ""
         title = Path(original).stem if original else str(record.get("video_id") or "")
+        file_key = keys[-1] if keys else None
+        # A recording is deleted once nobody has watched it for an hour, and the
+        # record outlives the file (the transcript is what answers questions).
+        # Asking the bucket is the only way to tell the player apart from a
+        # black rectangle with 0:00 on it -- and only once: the answer is
+        # written back to the record.
+        expired = bool(record.get("file_expired_at"))
+        if file_key and not expired:
+            available = r2_service.object_exists(file_key)
+            if not available:
+                expired = True
+                video_registry.mark_file_expired(record.get("video_id"))
+        else:
+            available = bool(file_key) and not expired
+        # The player cannot send a header, so the URL it loads carries a
+        # signature this authenticated request mints. Six hours is longer than a
+        # lecture and shorter than forever.
+        stream_url = None
+        if file_key and available:
+            try:
+                stream_url = f"/api/video-stream/{file_key}?{auth_guard.sign_key(file_key)}"
+            except RuntimeError as error:
+                print(f"[Videos] could not sign {record.get('video_id')}: {error}")
         items.append(
             {
                 "video_id": record.get("video_id"),
@@ -4676,7 +5133,9 @@ async def api_list_videos(request: Request):
                 # The player needs the key to build its stream URL; it is the
                 # caller's own key, and the retention sweeper deletes it after
                 # three hours, so this is also how the client learns it is gone.
-                "file_key": keys[-1] if keys else None,
+                "file_key": file_key,
+                "stream_url": stream_url,
+                "file_expired": not available,
                 "kind": "video",
             }
         )
@@ -4704,19 +5163,35 @@ async def api_get_document(doc_id: str, request: Request):
         # The upload itself is gone, the text of its pages is not. The reader can
         # keep asking; only the viewer has nothing to show.
         "file_expired": bool(document.get("file_expired_at")),
+        # A PDF rendering of the original, for the office formats a browser
+        # cannot frame.
+        "preview_pdf": bool(document.get("preview_pdf")),
+        "preview_pages": int(document.get("preview_pages") or 0),
     }
 
 
 @app.get("/api/document-stream/{file_key:path}")
-async def api_document_stream(file_key: str):
-    """302 to a fresh presigned URL so the PDF viewer never holds an expired one."""
+async def api_document_stream(
+    file_key: str, request: Request, expires: str = "", sig: str = ""
+):
+    """302 to a fresh presigned URL so the PDF viewer never holds an expired one.
+
+    Same rule as the video stream: the URL must carry a signature minted by an
+    authenticated request, or the caller must prove ownership with a header. The
+    key alone used to be a permanent, account-independent link to the file.
+    """
     try:
         key = r2_service.validate_file_key(file_key)
         if not key.startswith(r2_service.DOCUMENT_KEY_PREFIX):
             raise ValueError("not a document key")
-        download_url = generate_presigned_download_url(key, expires_in=3600)
     except ValueError as error:
         raise HTTPException(status_code=400, detail=str(error))
+    if not auth_guard.key_signature_valid(key, expires, sig):
+        user_id = getattr(request.state, "user_id", None)
+        if not user_id or not user_scope.owns("documents", user_id, key):
+            raise HTTPException(status_code=403, detail="This link has expired. Reload the document.")
+    try:
+        download_url = generate_presigned_download_url(key, expires_in=3600)
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error))
     return RedirectResponse(download_url, status_code=302)
@@ -4735,6 +5210,28 @@ async def api_document_file(
     """
     document = _load_document(doc_id)
     _authorise_media(request, document, expires, sig)
+    # Office files are shown through their PDF rendering: the original would be
+    # a download, not a page.
+    preview = _preview_pdf_path(doc_id)
+    if preview.is_file() and not request.query_params.get("original"):
+        def _iter_preview():
+            with open(preview, "rb") as handle:
+                while True:
+                    chunk = handle.read(256 * 1024)
+                    if not chunk:
+                        break
+                    yield chunk
+
+        name = Path(document.get("file_name") or "document").with_suffix(".pdf").name
+        return StreamingResponse(
+            _iter_preview(),
+            media_type="application/pdf",
+            headers={
+                "Content-Disposition": f'inline; filename="{name}"',
+                "Content-Length": str(preview.stat().st_size),
+            },
+        )
+
     kept = _kept_document(doc_id)
     file_key = document.get("file_key")
     if kept is not None:
@@ -4956,11 +5453,10 @@ def _document_ask_impl(req: DocumentQuestion, emit=None, user_id: str = ""):
     if not chunks:
         raise HTTPException(status_code=409, detail="This document has no indexed text yet")
 
-    # Two different requests land in the same branch: "read me the whole thing"
-    # (coverage) and "the next chapter" (continue). They are not the same answer.
-    # One covers every section of the document in a single reply; the other
-    # starts where the previous one stopped.
-    coverage_mode = _wants_full_coverage(question) and not _is_chapter_continue(question)
+    # One answer, from the whole document. A walk section by section exists
+    # (chapter mode, entered with "continue") but it is not the default any more:
+    # on a long handout it turned into twenty presses of "next".
+    coverage_mode = _asks_about_the_material(question) and not _is_chapter_continue(question)
     summary_mode = coverage_mode or _is_chapter_continue(question)
     # The chapter already covered lives in the conversation, not in the request:
     # reading it from there is what makes "continue" start at the next chapter
@@ -5546,7 +6042,8 @@ def _derived_data_sweeper():
                 print(f"[Purge] {document.get('doc_id')} failed: {error}")
 
 
-threading.Thread(target=_derived_data_sweeper, name="derived-retention", daemon=True).start()
+if os.getenv("RETENTION_SWEEPERS", "1").strip() != "0":
+    threading.Thread(target=_derived_data_sweeper, name="derived-retention", daemon=True).start()
 
 
 def _purge_video(video_id: str) -> None:
@@ -5640,7 +6137,8 @@ def _video_sweeper():
             print(f"[Purge] video sweep skipped: {error}")
 
 
-threading.Thread(target=_video_sweeper, name="video-retention", daemon=True).start()
+if os.getenv("RETENTION_SWEEPERS", "1").strip() != "0":
+    threading.Thread(target=_video_sweeper, name="video-retention", daemon=True).start()
 
 
 @app.get("/api/consent")
@@ -5756,3 +6254,43 @@ async def api_account_delete(request: Request, req: AccountDeleteRequest):
     except RuntimeError as error:
         raise HTTPException(status_code=502, detail=str(error))
     return {"deleted": True, "documents": count}
+
+
+def _mirror_api_routes() -> None:
+    """Every route declared under /api/ also answers without the prefix.
+
+    The proxy in front of this app is configured with `handle_path /api/*`,
+    which strips the prefix before the request arrives. The routes below are
+    declared with it, so a request for /api/video-stream/... landed here as
+    /video-stream/... and there was no such route: the player fetched a 404 and
+    showed a black frame at 0:00. Nothing said so, because a <video> that fails
+    to load is silent.
+
+    Both spellings resolve now. The prefixed one keeps working if the proxy
+    stops stripping; the bare one works while it does. OpenAPI lists one route
+    per endpoint, not two.
+    """
+    seen = {
+        (getattr(route, "path", "") or "", tuple(sorted(getattr(route, "methods", None) or [])))
+        for route in app.routes
+    }
+    for route in list(app.routes):
+        path = getattr(route, "path", "") or ""
+        if not path.startswith("/api/") or not hasattr(route, "endpoint"):
+            continue
+        alias = path[len("/api"):]
+        methods = sorted(getattr(route, "methods", None) or [])
+        if (alias, tuple(methods)) in seen:
+            continue
+        app.add_api_route(
+            alias,
+            route.endpoint,
+            methods=methods or None,
+            response_model=getattr(route, "response_model", None),
+            dependencies=list(getattr(route, "dependencies", None) or []) or None,
+            include_in_schema=False,
+        )
+        seen.add((alias, tuple(methods)))
+
+
+_mirror_api_routes()

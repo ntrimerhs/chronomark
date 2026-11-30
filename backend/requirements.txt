@@ -1,33 +1,40 @@
-fastapi
-uvicorn[standard]
-ffmpeg-python
-huggingface_hub
-python-dotenv
-python-multipart
-transformers
-torch
-torchvision
-pillow
-yt-dlp
+# Every pin is the version running in production today. Unpinned requirements
+# meant a rebuild next month could install a different FastAPI, a different
+# torch or a different yt-dlp than the one this app was tested against, and
+# "works on my machine" was decided by whoever ran `docker compose build` last.
+# Bump one line at a time, on purpose, and let CI prove it.
+fastapi==0.165.0
+uvicorn[standard]==0.54.0
+ffmpeg-python==0.2.0
+huggingface_hub==2.4.0
+python-dotenv==1.2.4
+python-multipart==0.0.34
+transformers==5.24.1
+# CPU wheels: the Dockerfile installs torch/torchvision from
+# download.pytorch.org/whl/cpu first, which satisfies these lines.
+torch==2.15.0
+torchvision==0.29.2
+pillow==13.0.0
+yt-dlp==2026.11.23
 # yt-dlp's EJS challenge solver scripts (n-challenge); needs a JS runtime
 # (Deno, installed in the Dockerfile) or every YouTube download degrades
 # to storyboard images only.
-yt-dlp-ejs
+yt-dlp-ejs==0.8.0
 # SOCKS proxy support for yt-dlp --proxy (the WARP egress container).
-pysocks
-sentence-transformers
-openai
-# Imported by qdrant_store.py (embedded Qdrant, no server needed).
-qdrant-client
+pysocks==1.7.1
+sentence-transformers==6.3.0
+openai==3.59.0
+# Imported by qdrant_store.py as the vector store client.
+qdrant-client==1.20.0
 # Imported directly by whisper.py for the HF Inference fallback.
-requests
+requests==2.34.2
 # services/r2_service.py: presigned upload/download URLs for Cloudflare R2.
-boto3
+boto3==1.44.11
 # documents.py: page extraction for PDF, PowerPoint and Word study material.
-pypdf
-python-pptx
-python-docx
+pypdf==7.1.1
+python-pptx==1.0.2
+python-docx==1.2.0
 
 # documents.py: Document AI OCR for PDFs (optional, only used when a processor
 # and service-account credentials are configured). Small: no gRPC client.
-google-auth
+google-auth==2.63.1

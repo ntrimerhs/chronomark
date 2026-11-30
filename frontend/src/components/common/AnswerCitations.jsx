@@ -9,8 +9,13 @@
 
 import { BookOpen, Clock } from 'lucide-react'
 import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
+import { looksLikeAsciiArt } from '../../lib/asciiArt.js'
+import DiagramBlock from './DiagramBlock.jsx'
 
-const PAGE_RE = /^[\[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
+// "p. 12", "[p. 12]", "(p. 12)" and the same with a trailing bracket.
+const PAGE_RE = /^[[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
+const DIAGRAM_LANGUAGES = new Set(['dot', 'graphviz', 'diagram'])
+const PLAIN_LANGUAGES = new Set(['', 'text', 'txt', 'ascii', 'plain'])
 
 function TimeCitation({ seconds, label, onSeek }) {
   return (
@@ -38,7 +43,21 @@ export function citationComponents({ onPage, onSeek }) {
 
   function Code({ children, className }) {
     const raw = String(children)
-    const fenced = typeof className === 'string' && className.startsWith('language-')
+    const language =
+      typeof className === 'string' && className.startsWith('language-')
+        ? className.slice('language-'.length).toLowerCase()
+        : ''
+    if (DIAGRAM_LANGUAGES.has(language)) return <DiagramBlock source={raw} />
+    // Raw SVG, for the structures Graphviz cannot draw well: gates, stacks,
+    // queues, linked lists, memory maps. It is shown through <img>, so it is a
+    // picture and never a script.
+    if (language === 'svg') return <DiagramBlock source={raw} mode="svg" />
+    // A structure the model drew with pipes: the reader asked for a picture, so
+    // the block is redrawn rather than shown as ASCII art.
+    if (PLAIN_LANGUAGES.has(language) && looksLikeAsciiArt(raw)) {
+      return <DiagramBlock source={raw} mode="ascii" />
+    }
+    const fenced = Boolean(language)
     if (!fenced) {
       const match = PAGE_RE.exec(raw.trim())
       if (match) {
@@ -58,7 +77,15 @@ export function citationComponents({ onPage, onSeek }) {
     return <code className={className}>{children}</code>
   }
 
-  const components = { code: Code }
+  // A fenced block reaches us wrapped in <pre>. A diagram is not code, so the
+  // wrapper is dropped rather than nested around a figure.
+  function Pre({ children }) {
+    const only = Array.isArray(children) ? children[0] : children
+    if (only && only.type === DiagramBlock) return only
+    return <pre>{children}</pre>
+  }
+
+  const components = { code: Code, pre: Pre }
   return onSeek ? { ...components, ...textBlockComponents(renderTime) } : components
 }
 

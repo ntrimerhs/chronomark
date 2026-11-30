@@ -1,0 +1,10 @@
+# What CI has to install to run the tests: the modules under test and their
+# real dependencies, not the 2 GB of model weights the app ships with.
+fastapi==0.165.0
+starlette==1.10.0
+cryptography==50.0.2
+requests==2.34.2
+python-dotenv==1.2.4
+boto3==1.44.11
+pytest==9.0.1
+httpx==0.28.1

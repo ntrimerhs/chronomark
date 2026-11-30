@@ -13,7 +13,13 @@ qdrant_data/
 *.wav
 *.jsonl
 metrics.json
+metrics.json.tmp
 secrets/
 queue/
 jobs/
-uploads/
+# User data. `COPY . .` used to bake extracted page text, conversation history
+# and the video registry into the image layers: anyone who pulled the image read
+# other people's documents.
+documents/
+chats/
+state/

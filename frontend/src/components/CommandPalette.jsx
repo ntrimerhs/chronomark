@@ -14,7 +14,7 @@ const CommandPalette = () => {
       description: 'Go to the home page',
       icon: Home,
       action: () => {
-        window.location.href = '/';
+        window.location.assign('/');
         setIsOpen(false);
       },
     },
@@ -24,7 +24,7 @@ const CommandPalette = () => {
       description: 'Upload and analyze a video file',
       icon: Upload,
       action: () => {
-        window.location.href = '/workspaces';
+        window.location.assign('/workspaces');
         setIsOpen(false);
       },
     },
@@ -34,7 +34,7 @@ const CommandPalette = () => {
       description: 'Upload and analyze a PDF, PowerPoint or Word file',
       icon: FileText,
       action: () => {
-        window.location.href = '/workspaces';
+        window.location.assign('/workspaces');
         setIsOpen(false);
       },
     },
@@ -44,7 +44,7 @@ const CommandPalette = () => {
       description: 'Search through your uploaded videos',
       icon: Search,
       action: () => {
-        window.location.href = '/workspaces';
+        window.location.assign('/workspaces');
         setIsOpen(false);
       },
     },
@@ -54,7 +54,7 @@ const CommandPalette = () => {
       description: 'Configure app preferences',
       icon: Settings,
       action: () => {
-        window.location.href = '/settings';
+        window.location.assign('/settings');
         setIsOpen(false);
       },
     },

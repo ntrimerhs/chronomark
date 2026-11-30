@@ -6,6 +6,8 @@ import {
   ChevronRight,
   FileText,
   MessageSquare,
+  PanelLeft,
+  PanelLeftClose,
   Paperclip,
   Plus,
   Sparkles,
@@ -19,9 +21,13 @@ import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import AppSidebar from '../common/AppSidebar.jsx'
+import AccountDialog from '../common/AccountDialog.jsx'
+import DocxViewer from '../common/DocxViewer.jsx'
 import { citationComponents } from '../common/AnswerCitations.jsx'
 import useAuth from '../../hooks/useAuth.js'
 import { displayNameOf } from '../../lib/supabaseClient.js'
+import { protectCurrency } from '../../lib/markdownText.js'
+import { PREF_KEYS, readFlag, readNumber, writePref } from '../../lib/preferences.js'
 import useLibrary from '../../hooks/useLibrary.js'
 import '../../styles/workspaces.css'
 import '../../styles/documentsReference.css'
@@ -38,7 +44,7 @@ import '../../styles/documentsReference.css'
    The file decides what it becomes: PDF/PPTX/DOCX is read as pages, anything
    with sound or pictures is transcribed as audio and frames. */
 
-const DOCUMENT_SUFFIXES = ['.pdf', '.pptx', '.docx']
+const DOCUMENT_SUFFIXES = ['.pdf', '.pptx', '.ppt', '.docx', '.doc', '.txt']
 const AUDIOVISUAL_SUFFIXES = [
   '.mp4', '.mkv', '.mov', '.webm', '.avi', '.m4v',
   '.mp3', '.m4a', '.wav', '.aac', '.ogg', '.flac', '.opus',
@@ -135,12 +141,16 @@ export default function ChatHome() {
   const library = useLibrary()
   const auth = useAuth()
   const readerName = displayNameOf(auth.session)
+  // Which panel of the account is open, if any. The sidebar owns the menu; the
+  // panels are this page's, because the preferences in them are this page's.
+  const [accountPanel, setAccountPanel] = useState(null)
   const account = auth.session
     ? {
         name: readerName || 'Account',
         email: auth.session.user?.email || '',
         initials: (readerName || auth.session.user?.email || '?').trim().slice(0, 2),
         onSignOut: auth.signOut,
+        onAction: (key) => setAccountPanel(key),
       }
     : null
 
@@ -153,10 +163,13 @@ export default function ChatHome() {
   const [dragging, setDragging] = useState(false)
   // How much of the window the analysis gets. Remembered, because a reader who
   // widens the pages once means it for every document after that.
-  const [split, setSplit] = useState(() => {
-    const stored = Number(window.localStorage.getItem('cm.chat.split'))
-    return Number.isFinite(stored) && stored >= 25 && stored <= 80 ? stored : 50
-  })
+  const [split, setSplit] = useState(() => readNumber(PREF_KEYS.split, 50, 25, 80))
+  // Whether the document pane is showing at all. A reader comparing two answers
+  // wants the width for the words, and the pane comes back where they left it.
+  const [paneOpen, setPaneOpen] = useState(() => readFlag(PREF_KEYS.pane, true))
+  // Whether a time in an answer moves the player. On by default: a timestamp
+  // that does nothing is a number, and a timestamp that seeks is a citation.
+  const [seekOnClick, setSeekOnClick] = useState(() => readFlag(PREF_KEYS.seek, true))
   const [resizing, setResizing] = useState(false)
   // How long the reader has been waiting. A percentage said how much of some
   // unknown total was done; a clock says the one thing they can act on.
@@ -545,6 +558,9 @@ export default function ChatHome() {
     if (!chatId || threadKeyRef.current === chatId) return
     if (threadKeyRef.current === 'draft' && threadsRef.current.has('draft')) {
       threadsRef.current.set(chatId, threadsRef.current.get('draft'))
+      // The draft is spent: its turns now belong to this conversation. Leaving
+      // the entry behind meant the next "New analysis" reopened them.
+      threadsRef.current.delete('draft')
     }
     threadKeyRef.current = chatId
   }, [])
@@ -625,6 +641,11 @@ export default function ChatHome() {
   const reset = useCallback(() => {
     setMatter(null)
     setConversationId(null)
+    // New analysis means an empty thread. The 'draft' entry is a cache like any
+    // other, and it held the turns of the chat that was just bound to a real id:
+    // showThread would have found them and opened the previous conversation's
+    // messages (the file you uploaded, the answer under it) under a new chat.
+    threadsRef.current.delete('draft')
     showThread('draft', [])
     setNextChapter(null)
     setAtEnd(false)
@@ -1025,8 +1046,16 @@ export default function ChatHome() {
   }, [beginStream, bindThread, busy, draft, ensureConversation, library, matter, messages, openVideo, readStream, say, waitForJob])
 
   useEffect(() => {
-    window.localStorage.setItem('cm.chat.split', String(Math.round(split)))
+    writePref(PREF_KEYS.split, Math.round(split))
   }, [split])
+
+  useEffect(() => {
+    writePref(PREF_KEYS.seek, seekOnClick ? '1' : '0')
+  }, [seekOnClick])
+
+  useEffect(() => {
+    writePref(PREF_KEYS.pane, paneOpen ? '1' : '0')
+  }, [paneOpen])
 
   /* Dragging the divider. Pointer events so a trackpad, a pen and a finger all
      work; the listeners live on the window so the drag survives leaving the
@@ -1081,19 +1110,42 @@ export default function ChatHome() {
     group: chat.pinned ? 'Pinned chats' : undefined,
   }))
 
-  const totalPages = matter?.document?.page_count || 1
+  const totalPages =
+    (matter?.document?.preview_pages || 0) || matter?.document?.page_count || 1
   const fileUrl = matter?.document?.file_url ? `${API_BASE_URL}${matter.document.file_url}` : ''
+  const currentPage = (matter?.document?.pages || []).find(
+    (row) => Number(row.page) === Number(page),
+  )
+  const currentPageText = (currentPage?.text || '').replace(/^##\s*/gm, '').trim()
+  // The browser renders a PDF in an iframe. A .docx, .pptx, .doc, .ppt or .txt
+  // arrives as a download instead, so those are shown from the text the
+  // extraction already stored.
+  // A PDF is framed by the browser, and so is the PDF that LibreOffice makes
+  // from a Word file or a deck: that is what "looks like the file" means.
+  // Without a preview, a .docx still has docx-preview, and everything else
+  // falls back to the text that was extracted.
+  const hasPreview = Boolean(matter?.document?.preview_pdf)
+  const framableFile =
+    Boolean(fileUrl) &&
+    (String(matter?.document?.kind || '').toLowerCase() === 'pdf' || hasPreview)
+  const docxFile =
+    Boolean(fileUrl) &&
+    !hasPreview &&
+    ['docx', 'doc'].includes(String(matter?.document?.kind || '').toLowerCase())
+  // The player cannot send an Authorization header, so the URL it loads is the
+  // one the API signed for this account, with a clock on it. Building it here
+  // from the key is what made a leaked key a permanent link.
   const videoUrl =
-    matter?.kind === 'video' && matter.video?.file_key
-      ? `${API_BASE_URL}/api/video-stream/${matter.video.file_key}`
+    matter?.kind === 'video' && matter.video?.stream_url && !matter.video.file_expired
+      ? `${API_BASE_URL}${matter.video.stream_url}`
       : ''
   // Built once per file, not once per render: a new component identity remounts
   // the whole answer, and the citations under the cursor lose their hover state
   // while the elapsed clock ticks.
   const canSeek = matter?.kind === 'video'
   const markdownComponents = useMemo(
-    () => citationComponents({ onPage: setPage, onSeek: canSeek ? seekTo : null }),
-    [canSeek, seekTo],
+    () => citationComponents({ onPage: setPage, onSeek: canSeek && seekOnClick ? seekTo : null }),
+    [canSeek, seekOnClick, seekTo],
   )
 
   return (
@@ -1155,10 +1207,10 @@ export default function ChatHome() {
           />
 
           <div
-            className={`ch-split${matter ? ' has-analysis' : ''}${resizing ? ' is-resizing' : ''}`}
+            className={`ch-split${matter && paneOpen ? ' has-analysis' : ''}${resizing ? ' is-resizing' : ''}`}
             ref={splitRef}
           >
-            {matter ? (
+            {matter && paneOpen ? (
               <section
                 className={`ch-analysis${matter.kind === 'video' ? ' is-video' : ''}`}
                 style={{ flex: `0 0 calc(${split}% - 14px)` }}
@@ -1169,7 +1221,9 @@ export default function ChatHome() {
                       ? matter.document?.file_name || 'Document'
                       : matter.video?.title || 'Recording'}
                   </span>
-                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url ? (
+                  {/* A Word file is one continuous rendering, so there is no
+                      page to turn; the pager belongs to what has pages. */}
+                  {matter.kind === 'document' && !matter.missing && matter.document?.file_url && !docxFile ? (
                     <div className="ch-pager">
                       <button
                         type="button"
@@ -1207,13 +1261,35 @@ export default function ChatHome() {
                     </p>
                   </div>
                 ) : matter.kind === 'document' ? (
-                  fileUrl ? (
+                  // A PDF is framed by the browser. A Word file is rendered by
+                  // the pane itself, so the reader sees the document and not a
+                  // transcription of it. Everything else (a deck, a legacy .doc,
+                  // a text file) shows the text that was read from it, page by
+                  // page, beside the same pager.
+                  framableFile ? (
                     <iframe
                       key={`${fileUrl}-${page}`}
                       className="ch-page"
                       title={matter.document?.file_name || 'document'}
                       src={`${fileUrl.split('#')[0]}#page=${page}&toolbar=0&navpanes=0&view=FitH`}
                     />
+                  ) : docxFile ? (
+                    <DocxViewer
+                      url={fileUrl}
+                      fallback={
+                        currentPageText ? (
+                          <article className="ch-textpage">
+                            <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>
+                            <pre>{currentPageText}</pre>
+                          </article>
+                        ) : null
+                      }
+                    />
+                  ) : currentPageText ? (
+                    <article className="ch-textpage">
+                      <h3>{currentPage?.heading || matter.document?.file_name || 'Document'}</h3>
+                      <pre>{currentPageText}</pre>
+                    </article>
                   ) : (
                     <div className="ch-expired">
                       <strong>The uploaded file has been removed</strong>
@@ -1224,17 +1300,36 @@ export default function ChatHome() {
                     </div>
                   )
                 ) : videoUrl ? (
-                  <video className="ch-video" src={videoUrl} controls playsInline ref={videoRef} />
+                  <video
+                    className="ch-video"
+                    src={videoUrl}
+                    controls
+                    playsInline
+                    ref={videoRef}
+                    // The server said the file was there and it is not: a black
+                    // frame at 0:00 is the least useful thing a player can show,
+                    // so it is replaced by the sentence that explains it.
+                    onError={() =>
+                      setMatter((current) =>
+                        current?.kind === 'video'
+                          ? { ...current, video: { ...current.video, file_expired: true } }
+                          : current,
+                      )
+                    }
+                  />
                 ) : (
                   <div className="ch-expired">
-                    <strong>The recording is not in the bucket any more</strong>
-                    <p>Uploads are deleted after three hours; the transcript and this conversation stay.</p>
+                    <strong>The recording is not in storage any more</strong>
+                    <p>
+                      A recording is removed once nobody has watched it for a while. The
+                      transcript and this conversation stay, so the questions still work.
+                    </p>
                   </div>
                 )}
               </section>
             ) : null}
 
-            {matter ? (
+            {matter && paneOpen ? (
               <div
                 className={`ch-splitter${resizing ? ' is-active' : ''}`}
                 role="separator"
@@ -1290,7 +1385,7 @@ export default function ChatHome() {
                             rehypePlugins={REHYPE_PLUGINS}
                             components={markdownComponents}
                           >
-                            {message.text}
+                            {protectCurrency(message.text)}
                           </ReactMarkdown>
                           {message.streaming ? (
                             <span className="ch-caret" aria-hidden="true" />
@@ -1323,19 +1418,20 @@ export default function ChatHome() {
                 ) : null}
               </div>
 
-              {matter && !matter.missing ? (
+              {matter ? (
                 <div className="ch-tools">
+                  {!matter.missing ? (
                   <button
                     type="button"
                     className={`ch-tool${nextChapter ? ' is-next' : ''}`}
                     onClick={() =>
                       ask(
                         atEnd
-                          ? 'Give me exercises on this document.'
+                          ? 'Give me exercises on everything this document covered.'
                           : nextChapter
-                            ? `Continue with the next chapter: ${nextChapter}`
+                            ? `Continue with the next section: ${nextChapter}`
                             : matter.kind === 'document'
-                              ? 'Summarize this document.'
+                              ? 'Analyze this document: every section, explained in plain words.'
                               : 'Summarize this recording.',
                       )
                     }
@@ -1344,8 +1440,8 @@ export default function ChatHome() {
                       atEnd
                         ? 'Practise what was covered'
                         : nextChapter
-                          ? `Continue with ${nextChapter}`
-                          : 'Read the first chapter'
+                          ? `Next section: ${nextChapter}`
+                          : 'Explain the whole document'
                     }
                   >
                     <Sparkles size={14} />
@@ -1353,10 +1449,11 @@ export default function ChatHome() {
                       {atEnd
                         ? 'Exercises'
                         : nextChapter
-                          ? `Continue: ${nextChapter}`
-                          : 'Summarize'}
+                          ? 'Next section'
+                          : 'Analyze document'}
                     </span>
                   </button>
+                  ) : null}
                 </div>
               ) : null}
 
@@ -1378,6 +1475,21 @@ export default function ChatHome() {
                   disabled={busy}
                 />
                 <div className="ch-composer-bar">
+                  {/* The pane lives next to the paperclip: both are about the
+                      thing behind the conversation, and neither is worth a row
+                      of its own. */}
+                  {matter ? (
+                    <button
+                      type="button"
+                      className={`ch-attach${paneOpen ? ' is-on' : ''}`}
+                      title={paneOpen ? 'Hide the document' : 'Show the document'}
+                      aria-label={paneOpen ? 'Hide the document' : 'Show the document'}
+                      aria-pressed={!paneOpen}
+                      onClick={() => setPaneOpen((open) => !open)}
+                    >
+                      {paneOpen ? <PanelLeftClose size={17} /> : <PanelLeft size={17} />}
+                    </button>
+                  ) : null}
                   <button
                     type="button"
                     className="ch-attach"
@@ -1421,6 +1533,22 @@ export default function ChatHome() {
           {dragging ? <div className="ch-drop">Let go to analyse it</div> : null}
         </main>
       </div>
+
+      {/* The account's own panels. They belong to the page rather than to the
+          sidebar because the two preferences in them are the page's: the width
+          of the panes and whether a cited time moves the player. */}
+      {accountPanel && account ? (
+        <AccountDialog
+          panel={accountPanel}
+          account={account}
+          prefs={{ split: Math.round(split), seek: seekOnClick }}
+          onPref={(key, value) => {
+            if (key === 'split') setSplit(value)
+            if (key === 'seek') setSeekOnClick(Boolean(value))
+          }}
+          onClose={() => setAccountPanel(null)}
+        />
+      ) : null}
     </div>
   )
 }

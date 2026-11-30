@@ -14,8 +14,19 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     # so they survive rebuilds and are downloaded exactly once.
     HF_HOME=/cache/huggingface
 
+# graphviz: `dot` draws the diagrams an answer asks for (a DFA, a tree, a
+# dependency graph) from the DOT text the model writes. Layout by hand is the
+# part that never looks right; this is 4 MB for a solved problem.
+# catdoc: reads the binary Word 97 (.doc) and PowerPoint 97 (.ppt) formats that
+# python-docx and python-pptx cannot open.
+# libreoffice: turns a Word file or a deck into a PDF, which is the only way the
+# viewer can show it looking like the file. Writer and Impress only, no Base, no
+# Calc, no Java: the filters that matter for the two formats we accept.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates \
+    && apt-get install -y --no-install-recommends \
+        ffmpeg curl unzip ca-certificates graphviz catdoc \
+        libreoffice-writer libreoffice-impress \
+        fonts-dejavu-core fonts-liberation \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app
@@ -39,6 +50,16 @@ RUN --mount=type=cache,target=/root/.cache/pip \
 
 # The code last: any edit rebuilds this thin layer in seconds.
 COPY . .
+
+# Nothing here needs root: uvicorn, ffmpeg and yt-dlp all parse files a stranger
+# uploaded, so they should not run as the account that can rewrite the image's
+# own files. The entrypoint starts as root only long enough to give the app user
+# the mounted directories, then drops the privileges for the actual process.
+RUN useradd --uid 10001 --create-home --shell /usr/sbin/nologin chronomark \
+    && mkdir -p /app/state \
+    && chown -R chronomark:chronomark /app \
+    && chmod +x /app/entrypoint.sh
+ENTRYPOINT ["/app/entrypoint.sh"]
 
 # The app can take a while to answer the first request (model warmup at
 # startup), so the healthcheck gets a long grace period.

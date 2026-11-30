@@ -23,8 +23,11 @@ services:
     env_file:
       - ./backend/.env
     ports:
-      # Host 37712 -> container 8000 (uvicorn binds 8000 inside).
-      - "37712:8000"
+      # Loopback only. This used to publish on every interface, which put the
+      # whole API on plain HTTP (and /docs with it) next to the TLS site Caddy
+      # serves; "curl http://<ip>:37712/docs" answered 200 from the internet.
+      # Reach it for debugging with an SSH tunnel.
+      - "127.0.0.1:37712:8000"
     volumes:
       # Derived artifacts only: WAV audio and OCR/scrubber frames. Videos live
       # in R2; a transient processing fallback copy goes to the container's tmp.
@@ -47,8 +50,19 @@ services:
       - ./backend/uploads:/app/uploads
       - ./backend/queue:/app/queue
       - ./backend/jobs:/app/jobs
+      # Who is watching a recording. Per-key files, shared by the API and the
+      # workers so retention sees the same answer as the player.
+      - ./backend/state:/app/state
       - hf_cache:/cache/huggingface
     restart: unless-stopped
+    # Ten megabytes per service, five files: a runaway loop of stack traces
+    # cannot fill the disk, and the container's own stdout keeps its recent past
+    # without keeping every transcript it ever printed.
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "5"
 
   # Ingestion only, and there can be more than one: the queue claim is an atomic
   # rename, so replicas never take the same job. Each worker runs one job at a
@@ -63,6 +77,10 @@ services:
       - ./backend/.env
     environment:
       WORKER_CONCURRENCY: "1"
+      # Retention belongs to the API process. A worker that imported the module
+      # used to start its own sweeper with its own idea of who is watching, and
+      # deleted recordings mid-lecture.
+      RETENTION_SWEEPERS: "0"
     volumes:
       - ./backend/uploads:/app/uploads
       - ./backend/queue:/app/queue

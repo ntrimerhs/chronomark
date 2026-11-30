@@ -25,9 +25,14 @@ async function cacheKey() {
   }
 }
 
-function readCache() {
+// The account's own cached list. The key depends on who is signed in, which is
+// not known synchronously, so the first render starts empty and refresh() paints
+// from the right key before the network answers. The old version read
+// "cm.conversations.anon" here and the account key there, so it never painted
+// anything and left every account's titles behind after sign-out.
+function cacheFor(key) {
   try {
-    const raw = window.localStorage.getItem('cm.conversations.anon')
+    const raw = window.localStorage.getItem(key)
     const parsed = raw ? JSON.parse(raw) : null
     return Array.isArray(parsed) ? parsed : []
   } catch {
@@ -35,31 +40,18 @@ function readCache() {
   }
 }
 
-function writeCache(conversations) {
-  try {
-    window.localStorage.setItem('cm.conversations.anon', JSON.stringify(conversations))
-  } catch {
-    /* a full quota is not a reason to break the page */
-  }
-}
-
 export default function useLibrary() {
   const [documents, setDocuments] = useState([])
   const [videos, setVideos] = useState([])
-  const [conversations, setConversations] = useState(readCache)
+  const [conversations, setConversations] = useState([])
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
 
   const refresh = useCallback(async () => {
     // Paint from the account's own copy before the network is asked.
     const key = await cacheKey()
-    try {
-      const raw = window.localStorage.getItem(key)
-      const parsed = raw ? JSON.parse(raw) : null
-      if (Array.isArray(parsed) && parsed.length) setConversations(parsed)
-    } catch {
-      /* a broken cache is not a broken page */
-    }
+    const cached = cacheFor(key)
+    if (cached.length) setConversations(cached)
 
     const conversationsRequest = axios
       .get(`${API_BASE_URL}/api/conversations`, { timeout: 30000 })

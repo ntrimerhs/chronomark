@@ -41,6 +41,8 @@ demo-*.pdf
 .tmp/
 backend/documents/
 backend/chats/
+# who is watching a recording, shared by the API and the workers
+backend/state/
 
 # Google Document AI service account: never baked into the image, never committed.
 backend/secrets/

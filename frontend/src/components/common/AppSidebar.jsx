@@ -1,5 +1,21 @@
-import { useEffect, useMemo, useState } from 'react'
-import { MoreHorizontal, LogOut, PanelLeft, Pin, Plus, Search, Trash2 } from 'lucide-react'
+import { useEffect, useMemo, useRef, useState } from 'react'
+import { createPortal } from 'react-dom'
+import {
+  ChevronRight,
+  ChevronsUpDown,
+  CircleHelp,
+  CircleUserRound,
+  LogOut,
+  MoreHorizontal,
+  PanelLeft,
+  Pin,
+  Plus,
+  Search,
+  Settings,
+  Sparkles,
+  Trash2,
+  WandSparkles,
+} from 'lucide-react'
 import '../../styles/documentsReference.css'
 
 /* The one sidebar, for every workspace.
@@ -35,6 +51,33 @@ function groupFor(timestamp) {
 
 const GROUP_ORDER = ['Today', 'Previous 7 days', 'Earlier']
 
+/* What the account's menu holds, in the order a reader looks for it: the two
+   things about the product, then the three things about themselves, then the
+   way out. Each one names a panel, and the panel is where the honesty lives --
+   "Upgrade plan" opens one that says plans are not open yet rather than a
+   pricing page with nothing behind it. */
+const ACCOUNT_MENU = [
+  { key: 'upgrade', label: 'Upgrade plan', icon: Sparkles },
+  { key: 'personalization', label: 'Personalization', icon: WandSparkles },
+  { key: 'profile', label: 'Profile', icon: CircleUserRound },
+  { key: 'settings', label: 'Settings', icon: Settings },
+]
+const ACCOUNT_HELP = { key: 'help', label: 'Help', icon: CircleHelp }
+
+function AccountRow({ entry, onChoose }) {
+  const Icon = entry.icon
+  return (
+    <button
+      type="button"
+      className="account-menu-item"
+      onClick={() => onChoose(entry.key)}
+    >
+      <Icon size={15} aria-hidden="true" />
+      <span>{entry.label}</span>
+    </button>
+  )
+}
+
 export default function AppSidebar({
   collapsed = false,
   open = false,
@@ -59,8 +102,10 @@ export default function AppSidebar({
   footerNote = '',
   footer = null,
   footerAction = null,
-  // Who is reading, and the way out. It lives down here rather than in the
-  // header: the header belongs to the page, the account belongs to the app.
+  // Who is reading, and what they can do from here. It lives down here rather
+  // than in the header: the header belongs to the page, the account belongs to
+  // the app. `onAction(key)` names a panel of the account's own, `onSignOut`
+  // is the way out.
   account = null,
 }) {
   const [query, setQuery] = useState('')
@@ -70,6 +115,61 @@ export default function AppSidebar({
   const [draftTitle, setDraftTitle] = useState('')
   // Which row has its little menu open.
   const [menuFor, setMenuFor] = useState(null)
+  // The account's menu, and the box it was opened from. It is drawn in a
+  // portal, so it needs the trigger in viewport coordinates instead of CSS
+  // positioning: the sidebar clips its children, and the mobile drawer even
+  // transforms them.
+  const [accountOpen, setAccountOpen] = useState(false)
+  const [accountBox, setAccountBox] = useState(null)
+  // The sidebar shapes itself once on mount; only a change after that is a
+  // reason to take the menu away.
+  const shaped = useRef(false)
+
+  useEffect(() => {
+    if (!accountOpen) return undefined
+    const close = () => setAccountOpen(false)
+    const onKey = (event) => {
+      if (event.key === 'Escape') close()
+    }
+    document.addEventListener('click', close)
+    document.addEventListener('keydown', onKey)
+    window.addEventListener('resize', close)
+    // The menu is anchored to a fixed box, so anything that moves the sidebar
+    // takes it away rather than leaving it pointing at the wrong row.
+    window.addEventListener('scroll', close, true)
+    return () => {
+      document.removeEventListener('click', close)
+      document.removeEventListener('keydown', onKey)
+      window.removeEventListener('resize', close)
+      window.removeEventListener('scroll', close, true)
+    }
+  }, [accountOpen])
+
+  useEffect(() => {
+    if (!shaped.current) {
+      shaped.current = true
+      return
+    }
+    setAccountOpen(false)
+  }, [collapsed, open])
+
+  const openAccountMenu = (element) => {
+    const rect = element.getBoundingClientRect()
+    const width = Math.min(288, Math.max(200, window.innerWidth - 24))
+    const left = Math.max(12, Math.min(rect.left, window.innerWidth - width - 12))
+    // Upwards by default: the account sits at the foot of the sidebar. It turns
+    // into a downward menu only where there is no room above.
+    const box = rect.top > 360
+      ? { left, width, bottom: Math.round(window.innerHeight - rect.top + 8) }
+      : { left, width, top: Math.round(rect.bottom + 8) }
+    setAccountBox(box)
+    setAccountOpen(true)
+  }
+
+  const chooseAccount = (key) => {
+    setAccountOpen(false)
+    account?.onAction?.(key)
+  }
 
   useEffect(() => {
     if (!menuFor) return undefined
@@ -319,28 +419,87 @@ export default function AppSidebar({
             ) : null)}
 
             {account ? (
-              <div className="sidebar-account">
-                <span className="sidebar-account-initials" aria-hidden="true">
-                  {account.initials || '?'}
-                </span>
-                <span className="sidebar-account-text">
-                  <strong title={account.email || account.name}>{account.name || 'Account'}</strong>
-                  {account.email ? <small>{account.email}</small> : null}
-                </span>
+              <div className="sidebar-account-wrap">
                 <button
                   type="button"
-                  className="sidebar-account-out"
-                  onClick={() => account.onSignOut?.()}
-                  title="Sign out"
-                  aria-label="Sign out"
+                  className={`sidebar-account${accountOpen ? ' is-open' : ''}`}
+                  aria-expanded={accountOpen}
+                  aria-controls="account-menu"
+                  title={account.name ? `${account.name} — account` : 'Account'}
+                  onClick={(event) => {
+                    event.stopPropagation()
+                    if (accountOpen) setAccountOpen(false)
+                    else openAccountMenu(event.currentTarget)
+                  }}
                 >
-                  <LogOut size={15} />
+                  <span className="sidebar-account-initials" aria-hidden="true">
+                    {account.initials || '?'}
+                  </span>
+                  <span className="sidebar-account-text">
+                    <strong title={account.email || account.name}>{account.name || 'Account'}</strong>
+                    {account.email ? <small>{account.email}</small> : null}
+                  </span>
+                  <ChevronsUpDown size={13} className="sidebar-account-caret" aria-hidden="true" />
                 </button>
               </div>
             ) : null}
           </div>
         ) : null}
       </aside>
+
+      {/* The account's menu, in a portal: the sidebar is `overflow:hidden` and
+          becomes a transformed containing block on a narrow screen, so a menu
+          nested inside it would be clipped or land in the wrong place. The
+          wrapper repeats the workspace class for the tokens only. */}
+      {accountOpen && account && accountBox
+        ? createPortal(
+            <div className="docs-app dark cm-portal">
+              <div
+                className="account-menu"
+                id="account-menu"
+                role="group"
+                aria-label="Account"
+                style={accountBox}
+                onClick={(event) => event.stopPropagation()}
+              >
+                <button
+                  type="button"
+                  className="account-menu-head"
+                  autoFocus
+                  onClick={() => chooseAccount('profile')}
+                >
+                  <span className="account-menu-initials" aria-hidden="true">
+                    {account.initials || '?'}
+                  </span>
+                  <span className="account-menu-name">{account.name || 'Account'}</span>
+                  <ChevronRight size={14} aria-hidden="true" />
+                </button>
+
+                <div className="account-menu-rule" aria-hidden="true" />
+
+                {ACCOUNT_MENU.map((entry) => (
+                  <AccountRow key={entry.key} entry={entry} onChoose={chooseAccount} />
+                ))}
+
+                <div className="account-menu-rule" aria-hidden="true" />
+
+                <AccountRow entry={ACCOUNT_HELP} onChoose={chooseAccount} />
+                <button
+                  type="button"
+                  className="account-menu-item is-out"
+                  onClick={() => {
+                    setAccountOpen(false)
+                    account.onSignOut?.()
+                  }}
+                >
+                  <LogOut size={15} aria-hidden="true" />
+                  <span>Log out</span>
+                </button>
+              </div>
+            </div>,
+            document.body,
+          )
+        : null}
     </div>
   )
 }

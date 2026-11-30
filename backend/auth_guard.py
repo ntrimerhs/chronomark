@@ -154,6 +154,24 @@ def _verify_signature(header: dict, signature: bytes, signing_input: bytes) -> N
         raise AuthError("Invalid token signature.") from exc
 
 
+def _expected_issuer() -> str:
+    """The issuer this project's tokens must carry, or "" when we cannot know.
+
+    Derived rather than hardcoded: SUPABASE_URL when it is set, otherwise the
+    JWKS address with the well-known suffix removed, which is the same value
+    spelled differently. An unknown issuer is not a reason to lock everyone out
+    of their own account, so enforcement is conditional on knowing it.
+    """
+    url = os.getenv("SUPABASE_URL", "").strip().rstrip("/")
+    if url:
+        return f"{url}/auth/v1"
+    jwks = os.getenv("SUPABASE_JWKS_URL", "").strip()
+    marker = "/.well-known/jwks.json"
+    if jwks.endswith(marker):
+        return jwks[: -len(marker)]
+    return ""
+
+
 def _check_claims(claims: dict) -> None:
     now = int(time.time())
     exp = claims.get("exp")
@@ -167,6 +185,16 @@ def _check_claims(claims: dict) -> None:
 
     if not claims.get("sub"):
         raise AuthError("Token has no subject.")
+
+    # A token minted by another project or by the service role must not become a
+    # user here. The signature check already covers "who signed it", so this is
+    # the second half: "signed for whom".
+    role = claims.get("role")
+    if role and str(role) != "authenticated":
+        raise AuthError("Token is not a user token.")
+    expected = _expected_issuer()
+    if expected and str(claims.get("iss") or "") != expected:
+        raise AuthError("Token is from another issuer.")
 
 
 def verify_token(token: str) -> dict:
@@ -224,10 +252,17 @@ def _normalise(path: str) -> str:
     return path
 
 
+# The open list in the shape requests actually arrive in, so a media URL is
+# never mistaken for the document API it shares a stem with.
+_OPEN_NORMALISED = tuple(_normalise(prefix) for prefix in _OPEN_PREFIXES)
+
+
 # Whole families, so a /document/... route added next month is not born
-# unprotected. "/documents" is the library listing; "/document/..." is one
-# document, its chats, its questions and its deletion.
-_PROTECTED_PREFIXES = ("/document",)
+# unprotected. "/documents" (the library) and "/document/<id>" (one document)
+# share the stem. The rest are routes that leak someone's state without a
+# token: job progress carries file names and errors, the counters describe
+# everyone's usage, and the debug dumps are transcripts.
+_PROTECTED_PREFIXES = ("/document", "/upload-status", "/metrics", "/debug")
 
 # Everything that sends a user's content to a provider outside the EU. Without
 # the user's explicit consent to that transfer (privacy policy, section 5) these
@@ -250,9 +285,14 @@ _CONSENT_REQUIRED = {
 def _is_protected(method: str, path: str) -> bool:
     if method == "OPTIONS":
         return False
-    if any(path.startswith(prefix) for prefix in _OPEN_PREFIXES):
-        return False
+    # Both lists are compared in the same shape. The proxy strips /api before
+    # forwarding, so /api/document-stream/x.pdf arrives as
+    # /document-stream/x.pdf -- which used to look like "/document..." and was
+    # refused with a 401 the browser showed as a broken player. Normalising
+    # both sides is what tells a media URL apart from a document one.
     normalised = _normalise(path)
+    if any(normalised.startswith(prefix) for prefix in _OPEN_NORMALISED):
+        return False
     if normalised in _PROTECTED:
         return True
     # startswith without a separator: "/documents" (the library) and
@@ -272,9 +312,17 @@ MEDIA_URL_TTL = 6 * 3600
 
 
 def _media_secret() -> bytes:
+    """The key that signs a media URL, or a loud failure.
+
+    Empty used to mean "sign with nothing", which is the same as publishing the
+    signing key: anyone could mint expires+sig for any document. A misconfigured
+    server must refuse to sign rather than hand out forgeable links.
+    """
     value = (os.getenv("R2_SCOPE_SECRET") or "").strip() or (
         os.getenv("SUPABASE_SECRET_KEY") or ""
     ).strip()
+    if not value:
+        raise RuntimeError("No media signing secret: set R2_SCOPE_SECRET.")
     return value.encode("utf-8")
 
 
@@ -298,7 +346,42 @@ def media_signature_valid(doc_id: str, expires, sig: str) -> bool:
         return False
     if expires < time.time():
         return False
-    return hmac.compare_digest(_media_sig(doc_id, expires), str(sig).strip().lower())
+    try:
+        expected = _media_sig(doc_id, expires)
+    except RuntimeError:
+        return False
+    return hmac.compare_digest(expected, str(sig).strip().lower())
+
+
+# The same idea for a media URL keyed by the object key instead of a doc id.
+# <video src> and <iframe src> cannot carry an Authorization header, so the URL
+# itself has to prove that an authenticated request minted it. The key alone is
+# a capability that never expires; this is the capability with a clock on it.
+def _key_sig(file_key: str, expires: int) -> str:
+    message = f"media-key:{file_key}:{int(expires)}".encode("utf-8")
+    return hmac.new(_media_secret(), message, hashlib.sha256).hexdigest()[:32]
+
+
+def sign_key(file_key: str, ttl: int = MEDIA_URL_TTL) -> str:
+    """The query fragment that makes one object URL loadable without headers."""
+    expires = int(time.time()) + int(ttl)
+    return f"expires={expires}&sig={_key_sig(file_key, expires)}"
+
+
+def key_signature_valid(file_key: str, expires, sig: str) -> bool:
+    if not file_key or not sig:
+        return False
+    try:
+        expires = int(expires)
+    except (TypeError, ValueError):
+        return False
+    if expires < time.time():
+        return False
+    try:
+        expected = _key_sig(file_key, expires)
+    except RuntimeError:
+        return False
+    return hmac.compare_digest(expected, str(sig).strip().lower())
 
 
 def _reject(detail: str) -> JSONResponse:
@@ -307,6 +390,57 @@ def _reject(detail: str) -> JSONResponse:
         status_code=401,
         headers={"WWW-Authenticate": "Bearer"},
     )
+
+
+# --- cost control ------------------------------------------------------------
+# Requests that reach a paid provider, and how many of them one account may make
+# in a window. A sliding window per account is enough here: it needs no Redis,
+# it is exact for the two or three processes this app runs, and the worst case
+# of two processes each allowing the limit is still a bound.
+_RATE_SCOPES = (
+    ("/ask", 20, 60),
+    ("/document/ask", 20, 60),
+    ("/chat", 30, 60),
+    ("/document/quiz", 8, 60),
+    ("/document/flashcards", 8, 60),
+    ("/document/notes", 8, 60),
+    ("/uploadfile", 8, 600),
+    ("/upload-document", 8, 600),
+    ("/process-video", 8, 600),
+    ("/download-youtube", 6, 600),
+)
+
+_rate_buckets: dict[tuple[str, str], list[float]] = {}
+_rate_lock = threading.Lock()
+
+
+def _rate_limited(user_id: str, path: str) -> int:
+    """Seconds to wait when this account is over its limit, else 0."""
+    if not user_id:
+        return 0
+    normalised = _normalise(path)
+    scope = next(
+        (entry for entry in _RATE_SCOPES if normalised.startswith(entry[0])), None
+    )
+    if scope is None:
+        return 0
+    prefix, limit, window = scope
+    now = time.time()
+    key = (str(user_id), prefix)
+    with _rate_lock:
+        if len(_rate_buckets) > 4096:  # a long-lived process, not a leak
+            for stale in [
+                name for name, hits in _rate_buckets.items() if not hits or now - hits[-1] > 3600
+            ]:
+                _rate_buckets.pop(stale, None)
+        hits = _rate_buckets.setdefault(key, [])
+        cutoff = now - window
+        while hits and hits[0] < cutoff:
+            hits.pop(0)
+        if len(hits) >= limit:
+            return max(1, int(window - (now - hits[0])) + 1)
+        hits.append(now)
+    return 0
 
 
 class AuthGateMiddleware(BaseHTTPMiddleware):
@@ -338,6 +472,23 @@ class AuthGateMiddleware(BaseHTTPMiddleware):
 
         request.state.user = claims
         request.state.user_id = claims.get("sub")
+
+        # Nothing else stands between one signed-in account and the provider
+        # bill. A loop of full-document summaries is real money, and the app is
+        # a handful of students, not a hardened multi-tenant product: twenty
+        # questions a minute is far more than a person asks and far less than a
+        # script. The limit lives here because every expensive route passes
+        # through this one gate, in both /api spellings.
+        retry_after = _rate_limited(request.state.user_id, request.url.path)
+        if retry_after:
+            return JSONResponse(
+                {
+                    "detail": f"Too many requests. Try again in {retry_after} seconds.",
+                    "code": "rate_limited",
+                },
+                status_code=429,
+                headers={"Retry-After": str(retry_after)},
+            )
 
         if request.method != "OPTIONS" and _normalise(request.url.path) in _CONSENT_REQUIRED:
             try:
