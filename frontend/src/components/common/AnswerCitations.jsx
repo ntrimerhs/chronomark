@@ -48,6 +48,10 @@ export function citationComponents({ onPage, onSeek }) {
         ? className.slice('language-'.length).toLowerCase()
         : ''
     if (DIAGRAM_LANGUAGES.has(language)) return <DiagramBlock source={raw} />
+    // Raw SVG, for the structures Graphviz cannot draw well: gates, stacks,
+    // queues, linked lists, memory maps. It is shown through <img>, so it is a
+    // picture and never a script.
+    if (language === 'svg') return <DiagramBlock source={raw} mode="svg" />
     // A structure the model drew with pipes: the reader asked for a picture, so
     // the block is redrawn rather than shown as ASCII art.
     if (PLAIN_LANGUAGES.has(language) && looksLikeAsciiArt(raw)) {

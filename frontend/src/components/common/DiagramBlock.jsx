@@ -16,6 +16,7 @@
 import { useEffect, useState } from 'react'
 import axios from 'axios'
 import { API_BASE_URL } from '../../config'
+import { cleanSvg, svgDataUrl } from '../../lib/svgBlock.js'
 
 // One entry per distinct diagram, so scrolling an old answer does not redraw it.
 const cache = new Map()
@@ -27,18 +28,29 @@ function balanced(source) {
 }
 
 function dataUrl(svg) {
-  return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
+  return svgDataUrl(svg)
 }
 
 export default function DiagramBlock({ source, mode = 'dot' }) {
   const text = String(source ?? '').trim()
   // A half-written DOT graph is not worth a request; an ASCII drawing is whole
-  // as soon as it closes.
-  const ready = mode === 'ascii' || balanced(text)
+  // as soon as it closes, and an SVG block is rendered as it is.
+  const ready = mode !== 'dot' || balanced(text)
   const key = `${mode}:${text}`
-  const [state, setState] = useState(() => (ready ? cache.get(key) : null) || { status: 'idle' })
+  const [state, setState] = useState(() => {
+    if (mode === 'svg') {
+      const clean = cleanSvg(text)
+      return clean ? { status: 'ready', svg: clean } : { status: 'failed' }
+    }
+    return (ready && cache.get(key)) || { status: 'idle' }
+  })
 
   useEffect(() => {
+    if (mode === 'svg') {
+      const clean = cleanSvg(text)
+      setState(clean ? { status: 'ready', svg: clean } : { status: 'failed' })
+      return undefined
+    }
     if (!ready) {
       setState({ status: 'idle' })
       return undefined
@@ -80,7 +92,7 @@ export default function DiagramBlock({ source, mode = 'dot' }) {
 
   return (
     <pre className="ch-diagram-source">
-      <code className={mode === 'ascii' ? 'language-text' : 'language-dot'}>{text}</code>
+      <code className={mode === 'ascii' ? 'language-text' : `language-${mode}`}>{text}</code>
     </pre>
   )
 }
