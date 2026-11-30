@@ -41,6 +41,7 @@ import auth_guard
 from llama import (
     ask_llama,
     ask_document,
+    ascii_to_dot,
     ChapterMarkerStream,
     complete_with_continuation,
     split_chapter_marker,
@@ -3656,6 +3657,10 @@ class DiagramRequest(BaseModel):
     dot: str
 
 
+class AsciiDiagramRequest(BaseModel):
+    text: str
+
+
 def _diagram_dot_or_raise(source: str) -> str:
     """The DOT text, or 400. Refuses everything that is not a drawing."""
     text = (source or "").strip()
@@ -3730,6 +3735,43 @@ async def api_diagram(req: DiagramRequest, request: Request):
     source = _diagram_dot_or_raise(req.dot)
     svg = await run_in_threadpool(_render_diagram, source)
     return {"svg": svg}
+
+
+@app.post("/api/diagram/from-ascii")
+async def api_diagram_from_ascii(req: AsciiDiagramRequest, request: Request):
+    """Redraw a character drawing as a real diagram.
+
+    The prompt tells the model never to draw a tree with pipes, and mostly it
+    listens. This is the net for when it does not: the block is sent here, a
+    small call turns it into DOT, dot draws it, and the reader sees the picture.
+    """
+    _current_user(request)
+    drawing = (req.text or "").strip()
+    if not drawing:
+        raise HTTPException(status_code=400, detail="No drawing")
+    if len(drawing) > 2000:
+        raise HTTPException(status_code=413, detail="Drawing is too large")
+
+    digest = hashlib.sha256(("ascii:" + drawing).encode("utf-8")).hexdigest()
+    cached = DIAGRAM_CACHE_DIR / f"{digest}.dot"
+    dot = ""
+    if cached.is_file():
+        try:
+            dot = cached.read_text(encoding="utf-8")
+        except OSError:
+            dot = ""
+    if not dot:
+        try:
+            dot = await run_in_threadpool(ascii_to_dot, drawing)
+        except Exception as error:  # noqa: BLE001 - the drawings are optional
+            raise HTTPException(status_code=502, detail=f"Could not read the drawing: {error}")
+        dot = _diagram_dot_or_raise(dot)
+        try:
+            cached.write_text(dot, encoding="utf-8")
+        except OSError as error:
+            print(f"[Diagram] cache write failed: {error}")
+    svg = await run_in_threadpool(_render_diagram, dot)
+    return {"svg": svg, "dot": dot}
 
 
 def _origin_matches(origin: str, patterns: list) -> bool:

@@ -381,8 +381,21 @@ _DOCUMENT_SYSTEM_PROMPT = (
     "and hierarchies, `rankdir=LR` for automata. One block per picture, no "
     "images, no HTML labels, no font or file attributes. Draw only what the "
     "document contains.\n"
+    "- Never draw a structure with ASCII art. No `|`, no `/` or `\\` branches, no "
+    "`└──`, no indentation drawing, and never inside a plain code block. A tree "
+    "made of pipes is text pretending to be a picture, and this app renders the "
+    "real one. If the reader says 'show me a tree' or 'δείξε μου ένα δέντρο', "
+    "that is a request for the picture: one `dot` block with the nodes the "
+    "document actually has, even when the document only describes the traversal "
+    "in prose.\n"
+    "- A `dot` block is a small program, so it has to be valid: one `digraph { }`, "
+    "semicolons between statements, quoted labels, node names without spaces. "
+    "For example: `digraph { rankdir=TB; A -> B; A -> C; B -> D; }`.\n"
     "- The diagram supports the prose, it does not replace it: say in words what "
     "the picture shows, then the block, then walk the example through it.\n"
+    "- Before you send: if any structure in the answer is drawn with characters "
+    "instead of a `dot` block, replace it with the block. That is the last check "
+    "you make.\n"
     "- No emoji and no decorative symbols. Never use em dashes or en dashes; use a "
     "comma, a full stop, or the word 'και'.\n"
     "- No stock phrasing ('Αξίζει να σημειωθεί', 'Σε αυτό το πλαίσιο', 'Ωστόσο' or "
@@ -509,6 +522,45 @@ def suggest_title_from_text(text: str, fallback: str = "") -> str:
     if not title or len(title) > 70:
         return fallback
     return title
+
+
+_ASCII_TO_DOT_SYSTEM = (
+    "You convert a drawing made of characters into Graphviz DOT. The drawing is "
+    "a tree, a graph or an automaton taken from a study document. Reply with one "
+    "DOT digraph and nothing else: no prose, no fences, no comments. Keep every "
+    "label the drawing shows, in the same language it uses. Use rankdir=TB for "
+    "trees and hierarchies and rankdir=LR for automata, mark accepting states "
+    "with shape=doublecircle, and use plain labels only: no images, no HTML "
+    "labels, no font or file attributes."
+)
+
+
+def ascii_to_dot(drawing: str) -> str:
+    """Turn a character drawing into DOT.
+
+    The prompt asks the model not to draw with pipes, and mostly it does not. When
+    it still does, this is the net: one small call that reads the drawing and
+    returns the graph, so the reader sees a picture instead of a diagram made of
+    vertical bars.
+    """
+    if not _openai_client:
+        raise RuntimeError("No LLM backend configured: set DEEPSEEK_API_KEY or OPENAI_API_KEY.")
+    completion = _create(
+        model=_OPENAI_MODEL,
+        messages=[
+            {"role": "system", "content": _ASCII_TO_DOT_SYSTEM},
+            {"role": "user", "content": f"Drawing:\n{drawing}\n\nDOT:"},
+        ],
+        max_tokens=700,
+        temperature=0,
+    )
+    text = (completion.choices[0].message.content or "").strip()
+    fenced = re.match(r"^```(?:dot|graphviz)?\s*(.*?)```$", text, re.S | re.I)
+    if fenced:
+        text = fenced.group(1).strip()
+    if not text:
+        raise RuntimeError("The model returned no diagram")
+    return text
 
 
 def describe_figure(data_url: str) -> str:

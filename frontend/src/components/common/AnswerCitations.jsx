@@ -9,11 +9,13 @@
 
 import { BookOpen, Clock } from 'lucide-react'
 import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
+import { looksLikeAsciiArt } from '../../lib/asciiArt.js'
 import DiagramBlock from './DiagramBlock.jsx'
 
 // "p. 12", "[p. 12]", "(p. 12)" and the same with a trailing bracket.
 const PAGE_RE = /^[[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
 const DIAGRAM_LANGUAGES = new Set(['dot', 'graphviz', 'diagram'])
+const PLAIN_LANGUAGES = new Set(['', 'text', 'txt', 'ascii', 'plain'])
 
 function TimeCitation({ seconds, label, onSeek }) {
   return (
@@ -46,6 +48,11 @@ export function citationComponents({ onPage, onSeek }) {
         ? className.slice('language-'.length).toLowerCase()
         : ''
     if (DIAGRAM_LANGUAGES.has(language)) return <DiagramBlock source={raw} />
+    // A structure the model drew with pipes: the reader asked for a picture, so
+    // the block is redrawn rather than shown as ASCII art.
+    if (PLAIN_LANGUAGES.has(language) && looksLikeAsciiArt(raw)) {
+      return <DiagramBlock source={raw} mode="ascii" />
+    }
     const fenced = Boolean(language)
     if (!fenced) {
       const match = PAGE_RE.exec(raw.trim())

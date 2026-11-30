@@ -1,9 +1,13 @@
 /* A diagram in an answer.
 
-   The model writes Graphviz DOT; `dot` on the server lays it out; the page shows
-   the SVG. The rendering is an <img data:…> rather than injected markup, which
-   means the SVG cannot run a script even if one found its way into it -- and
-   the answer is model output derived from a stranger's PDF.
+   Two ways a picture arrives:
+   - `dot`: the model wrote Graphviz DOT and `dot` on the server lays it out;
+   - `ascii`: the model drew the structure with pipes and slashes, and it is sent
+     to the redraw endpoint instead of being shown as a drawing made of bars.
+
+   Either way the result is an <img data:…> rather than injected markup, so the
+   SVG cannot run a script even if one found its way into it: the answer is model
+   output derived from a stranger's PDF.
 
    Until the block is complete (a streamed answer arrives a token at a time) the
    source is shown as code: half a graph is not a graph, and a request for every
@@ -26,39 +30,45 @@ function dataUrl(svg) {
   return `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`
 }
 
-export default function DiagramBlock({ source }) {
-  const dot = String(source ?? '').trim()
-  const ready = balanced(dot)
-  const [state, setState] = useState(() => (ready ? cache.get(dot) : null) || { status: 'idle' })
+export default function DiagramBlock({ source, mode = 'dot' }) {
+  const text = String(source ?? '').trim()
+  // A half-written DOT graph is not worth a request; an ASCII drawing is whole
+  // as soon as it closes.
+  const ready = mode === 'ascii' || balanced(text)
+  const key = `${mode}:${text}`
+  const [state, setState] = useState(() => (ready ? cache.get(key) : null) || { status: 'idle' })
 
   useEffect(() => {
     if (!ready) {
       setState({ status: 'idle' })
       return undefined
     }
-    const hit = cache.get(dot)
+    const hit = cache.get(key)
     if (hit) {
       setState(hit)
       return undefined
     }
     let alive = true
     setState({ status: 'loading' })
-    axios
-      .post(`${API_BASE_URL}/api/diagram`, { dot }, { timeout: 20000 })
+    const request =
+      mode === 'ascii'
+        ? axios.post(`${API_BASE_URL}/api/diagram/from-ascii`, { text }, { timeout: 40000 })
+        : axios.post(`${API_BASE_URL}/api/diagram`, { dot: text }, { timeout: 20000 })
+    request
       .then(({ data }) => {
         const next = data?.svg ? { status: 'ready', svg: data.svg } : { status: 'failed' }
-        cache.set(dot, next)
+        cache.set(key, next)
         if (alive) setState(next)
       })
       .catch(() => {
         const next = { status: 'failed' }
-        cache.set(dot, next)
+        cache.set(key, next)
         if (alive) setState(next)
       })
     return () => {
       alive = false
     }
-  }, [dot, ready])
+  }, [key, mode, ready, text])
 
   if (state.status === 'ready') {
     return (
@@ -70,7 +80,7 @@ export default function DiagramBlock({ source }) {
 
   return (
     <pre className="ch-diagram-source">
-      <code className="language-dot">{dot}</code>
+      <code className={mode === 'ascii' ? 'language-text' : 'language-dot'}>{text}</code>
     </pre>
   )
 }
