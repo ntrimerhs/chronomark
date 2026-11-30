@@ -9,9 +9,11 @@
 
 import { BookOpen, Clock } from 'lucide-react'
 import { parseTimestamp, textBlockComponents } from '../../lib/textTimestamps.jsx'
+import DiagramBlock from './DiagramBlock.jsx'
 
 // "p. 12", "[p. 12]", "(p. 12)" and the same with a trailing bracket.
 const PAGE_RE = /^[[(]?\s*p\.\s*(\d{1,4})\s*[\])]?$/i
+const DIAGRAM_LANGUAGES = new Set(['dot', 'graphviz', 'diagram'])
 
 function TimeCitation({ seconds, label, onSeek }) {
   return (
@@ -39,7 +41,12 @@ export function citationComponents({ onPage, onSeek }) {
 
   function Code({ children, className }) {
     const raw = String(children)
-    const fenced = typeof className === 'string' && className.startsWith('language-')
+    const language =
+      typeof className === 'string' && className.startsWith('language-')
+        ? className.slice('language-'.length).toLowerCase()
+        : ''
+    if (DIAGRAM_LANGUAGES.has(language)) return <DiagramBlock source={raw} />
+    const fenced = Boolean(language)
     if (!fenced) {
       const match = PAGE_RE.exec(raw.trim())
       if (match) {
@@ -59,7 +66,15 @@ export function citationComponents({ onPage, onSeek }) {
     return <code className={className}>{children}</code>
   }
 
-  const components = { code: Code }
+  // A fenced block reaches us wrapped in <pre>. A diagram is not code, so the
+  // wrapper is dropped rather than nested around a figure.
+  function Pre({ children }) {
+    const only = Array.isArray(children) ? children[0] : children
+    if (only && only.type === DiagramBlock) return only
+    return <pre>{children}</pre>
+  }
+
+  const components = { code: Code, pre: Pre }
   return onSeek ? { ...components, ...textBlockComponents(renderTime) } : components
 }
 

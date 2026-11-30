@@ -3624,6 +3624,114 @@ class DocumentStudyRequest(BaseModel):
     language: str | None = None
 
 
+# --- diagrams ----------------------------------------------------------------
+# A DFA, a tree, a dependency graph: an answer about structure is a picture, and
+# drawn prose is worse than both. The model writes Graphviz DOT (a format it has
+# seen a million times), `dot` computes the layout, and the browser receives a
+# plain SVG. Layout is the part that is hard to get right by hand, which is
+# exactly the part Graphviz already solved.
+DIAGRAM_MAX_CHARS = 8000
+DIAGRAM_MAX_BYTES = 512 * 1024
+DIAGRAM_TIMEOUT_SECONDS = 8
+DIAGRAM_CACHE_DIR = BASE_DIR / "state" / "diagrams"
+DIAGRAM_CACHE_DIR.mkdir(parents=True, exist_ok=True)
+
+# DOT can fetch files and embed images, and an answer is model output: none of
+# that belongs on this server. Only plain labels, shapes and edges survive. A
+# DOT graph has no use for "<" (arrows are "->"), and it is the character every
+# HTML-like label starts with, so it is refused outright.
+_DIAGRAM_FORBIDDEN = (
+    "<",
+    "image=",
+    "shapefile=",
+    "fontfile=",
+    "fontname=",
+    "href=",
+    "url=",
+    "!include",
+)
+
+
+class DiagramRequest(BaseModel):
+    dot: str
+
+
+def _diagram_dot_or_raise(source: str) -> str:
+    """The DOT text, or 400. Refuses everything that is not a drawing."""
+    text = (source or "").strip()
+    if not text:
+        raise HTTPException(status_code=400, detail="No diagram source")
+    if len(text) > DIAGRAM_MAX_CHARS:
+        raise HTTPException(status_code=413, detail="Diagram source is too large")
+    lowered = text.lower()
+    if "digraph" not in lowered and "graph" not in lowered:
+        raise HTTPException(status_code=400, detail="Not a Graphviz graph")
+    for token in _DIAGRAM_FORBIDDEN:
+        if token in lowered:
+            raise HTTPException(status_code=400, detail=f"Diagram may not use {token.strip('= <')}")
+    if lowered.count("->") + lowered.count("--") > 200:
+        raise HTTPException(status_code=413, detail="Diagram has too many edges")
+    return text
+
+
+def _render_diagram(source: str) -> str:
+    """DOT in, SVG out. Cached by hash: the same answer redraws for free."""
+    digest = hashlib.sha256(source.encode("utf-8")).hexdigest()
+    cached = DIAGRAM_CACHE_DIR / f"{digest}.svg"
+    if cached.is_file():
+        try:
+            return cached.read_text(encoding="utf-8")
+        except OSError:
+            pass
+
+    import subprocess
+
+    try:
+        completed = subprocess.run(
+            ["dot", "-Tsvg", "-Gfontname=Helvetica", "-Nfontname=Helvetica",
+             "-Efontname=Helvetica"],
+            input=source.encode("utf-8"),
+            capture_output=True,
+            timeout=DIAGRAM_TIMEOUT_SECONDS,
+            check=False,
+        )
+    except FileNotFoundError as error:
+        raise HTTPException(status_code=503, detail="Graphviz is not installed") from error
+    except subprocess.TimeoutExpired as error:
+        raise HTTPException(status_code=504, detail="Diagram took too long to draw") from error
+
+    if completed.returncode != 0:
+        detail = (completed.stderr or b"").decode("utf-8", "replace").strip()[:300]
+        raise HTTPException(status_code=400, detail=f"Could not draw that diagram: {detail}")
+    svg = (completed.stdout or b"").decode("utf-8", "replace")
+    if len(svg.encode("utf-8")) > DIAGRAM_MAX_BYTES:
+        raise HTTPException(status_code=413, detail="Diagram is too large")
+    # dot does not run scripts, but the output is handed to a browser: refuse
+    # anything that could, rather than trusting the graph to be dull.
+    lowered = svg.lower()
+    for token in ("<script", "javascript:", "onload=", "onclick="):
+        if token in lowered:
+            raise HTTPException(status_code=400, detail="Refusing an unsafe diagram")
+    try:
+        cached.write_text(svg, encoding="utf-8")
+    except OSError as error:
+        print(f"[Diagram] cache write failed: {error}")
+    return svg
+
+
+@app.post("/api/diagram")
+async def api_diagram(req: DiagramRequest, request: Request):
+    """DOT to SVG, for the diagrams an answer draws.
+
+    Authenticated like every other paid path: rendering is cheap, but this is a
+    subprocess, and an open one is a stranger's CPU.
+    """
+    _current_user(request)
+    source = _diagram_dot_or_raise(req.dot)
+    svg = await run_in_threadpool(_render_diagram, source)
+    return {"svg": svg}
+
+
 def _origin_matches(origin: str, patterns: list) -> bool:
     """Does this site origin appear in the bucket's AllowedOrigins?
 

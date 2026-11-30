@@ -14,8 +14,11 @@ ENV PYTHONDONTWRITEBYTECODE=1 \
     # so they survive rebuilds and are downloaded exactly once.
     HF_HOME=/cache/huggingface
 
+# graphviz: `dot` draws the diagrams an answer asks for (a DFA, a tree, a
+# dependency graph) from the DOT text the model writes. Layout by hand is the
+# part that never looks right; this is 4 MB for a solved problem.
 RUN apt-get update \
-    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates \
+    && apt-get install -y --no-install-recommends ffmpeg curl unzip ca-certificates graphviz \
     && rm -rf /var/lib/apt/lists/*
 
 WORKDIR /app

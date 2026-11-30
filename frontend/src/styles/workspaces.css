@@ -2029,6 +2029,34 @@
 }
 .ch-markdown a { color: #A8A2FF; }
 
+/* A diagram is the one light thing in a dark answer: `dot` draws black ink on a
+   transparent canvas, and a light card keeps the labels readable without
+   inverting the colours into something that looks like a bug. */
+.ch-diagram {
+  margin: 2px 0 14px;
+  padding: 10px;
+  border: 1px solid #2A2C3B;
+  border-radius: 12px;
+  background: #F6F6FB;
+  overflow-x: auto;
+  text-align: center;
+}
+.ch-diagram img {
+  display: block;
+  max-width: 100%;
+  height: auto;
+  margin: 0 auto;
+}
+.ch-diagram-source {
+  margin: 0 0 12px;
+  padding: 12px 14px;
+  border: 1px solid #2A2C3B;
+  border-radius: 10px;
+  background: #0F0F17;
+  overflow-x: auto;
+  font-size: 12px;
+}
+
 /* ── the working line, in the product's own colour ───────────────────────────
    It read as grey utility text. The palette's violet carries it now, with the
    highlight pulled towards white so the sweep is a light travelling through the
