@@ -8,3 +8,4 @@ python-dotenv==1.2.4
 boto3==1.44.11
 pytest==9.0.1
 httpx==0.28.1
+python-multipart==0.0.20
