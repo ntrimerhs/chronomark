@@ -281,6 +281,82 @@ DOCUMENT_CONTENT_TYPES = {
 }
 
 
+def create_multipart_upload(
+    file_name: str,
+    content_type: str = "video/mp4",
+    prefix: str = UPLOAD_KEY_PREFIX,
+):
+    """Open an R2 multipart upload, so a lecture can arrive in pieces.
+
+    This is what makes a 2 GB recording possible on a server with 4 GB free: no
+    request is bigger than one part, so nothing is ever spooled to disk whole.
+    """
+    content_type = str(content_type or "video/mp4").strip().lower()
+    if not content_type.startswith("video/"):
+        raise ValueError(f"unsupported content_type: {content_type}")
+
+    file_key = f"{validate_prefix(prefix)}{uuid.uuid4().hex}-{sanitize_file_name(file_name)}"
+    try:
+        created = _get_client().create_multipart_upload(
+            Bucket=R2_BUCKET_NAME,
+            Key=file_key,
+            ContentType=content_type,
+        )
+    except (BotoCoreError, ClientError) as error:
+        raise RuntimeError(f"Could not start the upload: {error}") from error
+    return {
+        "upload_id": created["UploadId"],
+        "file_key": file_key,
+        "content_type": content_type,
+    }
+
+
+def upload_multipart_part(file_key: str, upload_id: str, part_number: int, data: bytes) -> str:
+    """Send one part and return its ETag, which the completion needs."""
+    if not data:
+        raise ValueError("empty part")
+    try:
+        result = _get_client().upload_part(
+            Bucket=R2_BUCKET_NAME,
+            Key=file_key,
+            UploadId=upload_id,
+            PartNumber=int(part_number),
+            Body=data,
+        )
+    except (BotoCoreError, ClientError) as error:
+        raise RuntimeError(f"Could not upload part {part_number}: {error}") from error
+    return result["ETag"]
+
+
+def complete_multipart_upload(file_key: str, upload_id: str, parts: list[dict]) -> None:
+    try:
+        _get_client().complete_multipart_upload(
+            Bucket=R2_BUCKET_NAME,
+            Key=file_key,
+            UploadId=upload_id,
+            MultipartUpload={
+                "Parts": [
+                    {"ETag": part["etag"], "PartNumber": int(part["part"])}
+                    for part in sorted(parts, key=lambda item: int(item["part"]))
+                ]
+            },
+        )
+    except (BotoCoreError, ClientError) as error:
+        raise RuntimeError(f"Could not finish the upload: {error}") from error
+
+
+def abort_multipart_upload(file_key: str, upload_id: str) -> None:
+    """Drop a half-finished upload, so abandoned parts stop costing storage."""
+    try:
+        _get_client().abort_multipart_upload(
+            Bucket=R2_BUCKET_NAME,
+            Key=file_key,
+            UploadId=upload_id,
+        )
+    except (BotoCoreError, ClientError) as error:
+        print(f"[R2] could not abort {upload_id}: {error}")
+
+
 def upload_stream(
     file_obj,
     file_name: str,

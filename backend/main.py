@@ -37,6 +37,7 @@ from qdrant_store import client, TEXT_COLLECTION, FRAME_COLLECTION, search_text,
 from qdrant_client import models as qmodels
 import metrics
 import auth_guard
+import gemini_video
 
 from llama import (
     ask_llama,
@@ -73,7 +74,7 @@ from services.r2_service import (
     generate_presigned_upload_url,
 )
 
-# Progress output uses ✓ / ✗ / ↻ / ⏱. A non-interactive Windows process gets a
+# Progress output uses β“ / β— / β†» / β±. A non-interactive Windows process gets a
 # cp1252 stdout, where printing any of those raises UnicodeEncodeError -- and
 # since those prints sit inside the pipeline's try blocks, the encoding error
 # was being reported as a processing failure. Reconfigure once, here, so a
@@ -118,9 +119,9 @@ def _is_summary_request(text: str) -> bool:
             "summary",
             "overview",
             "what is this video about",
-            "τι δείχνει",
-            "περίληψη",
-            "σύνοψη",
+            "Ο„ΞΉ Ξ΄ΞµΞ―Ο‡Ξ½ΞµΞΉ",
+            "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·",
+            "ΟƒΟΞ½ΞΏΟΞ·",
         )
     )
 
@@ -143,18 +144,18 @@ def _is_chapter_continue(text: str) -> bool:
             "next chapter",
             "next section",
             "keep going",
-            "συνέχισε",
-            "συνεχισε",
-            "συνέχεια",
-            "συνεχεια",
-            "συνέχισέ",
-            "συνεχισε παρακαλω",
-            "επόμενο κεφάλαιο",
-            "επομενο κεφαλαιο",
-            "παρακάτω",
-            "παρακατω",
-            "προχώρα",
-            "προχωρα",
+            "ΟƒΟ…Ξ½Ξ­Ο‡ΞΉΟƒΞµ",
+            "ΟƒΟ…Ξ½ΞµΟ‡ΞΉΟƒΞµ",
+            "ΟƒΟ…Ξ½Ξ­Ο‡ΞµΞΉΞ±",
+            "ΟƒΟ…Ξ½ΞµΟ‡ΞµΞΉΞ±",
+            "ΟƒΟ…Ξ½Ξ­Ο‡ΞΉΟƒΞ­",
+            "ΟƒΟ…Ξ½ΞµΟ‡ΞΉΟƒΞµ Ο€Ξ±ΟΞ±ΞΊΞ±Ξ»Ο‰",
+            "ΞµΟ€ΟΞΌΞµΞ½ΞΏ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
+            "ΞµΟ€ΞΏΞΌΞµΞ½ΞΏ ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ",
+            "Ο€Ξ±ΟΞ±ΞΊΞ¬Ο„Ο‰",
+            "Ο€Ξ±ΟΞ±ΞΊΞ±Ο„Ο‰",
+            "Ο€ΟΞΏΟ‡ΟΟΞ±",
+            "Ο€ΟΞΏΟ‡Ο‰ΟΞ±",
         )
     )
 
@@ -194,31 +195,31 @@ _COVERAGE_PHRASES = (
     "go through the document",
     "walk me through",
     "what is this video about",
-    "περίληψη",
-    "σύνοψη",
-    "συνοψ",
-    "ανάλυσ",
-    "εξήγησέ μου το έγγραφο",
-    "ολόκληρο",
-    "όλο το βίντεο",
-    "όλο το έγγραφο",
-    "όλες τις ενότητες",
-    "όλα τα κεφάλαια",
-    "κάθε κεφάλαιο",
-    "κάθε ενότητα",
-    "ενότητα προς ενότητα",
-    "κεφάλαιο προς κεφάλαιο",
-    "τι λέει το βίντεο",
-    "τι δείχνει",
+    "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·",
+    "ΟƒΟΞ½ΞΏΟΞ·",
+    "ΟƒΟ…Ξ½ΞΏΟ",
+    "Ξ±Ξ½Ξ¬Ξ»Ο…Οƒ",
+    "ΞµΞΎΞ®Ξ³Ξ·ΟƒΞ­ ΞΌΞΏΟ… Ο„ΞΏ Ξ­Ξ³Ξ³ΟΞ±Ο†ΞΏ",
+    "ΞΏΞ»ΟΞΊΞ»Ξ·ΟΞΏ",
+    "ΟΞ»ΞΏ Ο„ΞΏ Ξ²Ξ―Ξ½Ο„ΞµΞΏ",
+    "ΟΞ»ΞΏ Ο„ΞΏ Ξ­Ξ³Ξ³ΟΞ±Ο†ΞΏ",
+    "ΟΞ»ΞµΟ‚ Ο„ΞΉΟ‚ ΞµΞ½ΟΟ„Ξ·Ο„ΞµΟ‚",
+    "ΟΞ»Ξ± Ο„Ξ± ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞ±",
+    "ΞΊΞ¬ΞΈΞµ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
+    "ΞΊΞ¬ΞΈΞµ ΞµΞ½ΟΟ„Ξ·Ο„Ξ±",
+    "ΞµΞ½ΟΟ„Ξ·Ο„Ξ± Ο€ΟΞΏΟ‚ ΞµΞ½ΟΟ„Ξ·Ο„Ξ±",
+    "ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ Ο€ΟΞΏΟ‚ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
+    "Ο„ΞΉ Ξ»Ξ­ΞµΞΉ Ο„ΞΏ Ξ²Ξ―Ξ½Ο„ΞµΞΏ",
+    "Ο„ΞΉ Ξ΄ΞµΞ―Ο‡Ξ½ΞµΞΉ",
 )
 
 
 def _fold(text) -> str:
     """Lowercase, and drop the Greek tonos.
 
-    "συνόψισε" and "συνοψ" are the same request, and so are "περίληψη" and
-    "περιληψη". Matching raw strings made the accented spelling miss every time,
-    which is how "Συνόψισε το κεφάλαιο 3" ended up treated as a narrow question.
+    "ΟƒΟ…Ξ½ΟΟΞΉΟƒΞµ" and "ΟƒΟ…Ξ½ΞΏΟ" are the same request, and so are "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·" and
+    "Ο€ΞµΟΞΉΞ»Ξ·ΟΞ·". Matching raw strings made the accented spelling miss every time,
+    which is how "Ξ£Ο…Ξ½ΟΟΞΉΟƒΞµ Ο„ΞΏ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ 3" ended up treated as a narrow question.
     """
     decomposed = unicodedata.normalize("NFD", str(text or "").lower())
     return "".join(mark for mark in decomposed if not unicodedata.combining(mark))
@@ -252,7 +253,7 @@ def _names_one_chapter(text: str, chapters: list) -> bool:
             return True
     return bool(
         re.search(
-            r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*\d",
+            r"(?:chapter|section|ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ|ΞµΞ½ΞΏΟ„Ξ·Ο„Ξ±)\s*#?\s*\d",
             lowered,
         )
     )
@@ -260,7 +261,7 @@ def _names_one_chapter(text: str, chapters: list) -> bool:
 
 def _summary_query_for_language(language: str) -> str:
     if language == "Greek":
-        return "δώσε μια περίληψη του βίντεο με τα βασικά σημεία"
+        return "Ξ΄ΟΟƒΞµ ΞΌΞΉΞ± Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ· Ο„ΞΏΟ… Ξ²Ξ―Ξ½Ο„ΞµΞΏ ΞΌΞµ Ο„Ξ± Ξ²Ξ±ΟƒΞΉΞΊΞ¬ ΟƒΞ·ΞΌΞµΞ―Ξ±"
     return "give a summary of the video with the main points"
 
 
@@ -413,12 +414,12 @@ def _transcript_words(video_id=None):
 
 
 _EXAMPLE_BLOCK_RE = re.compile(
-    r"(?i)(?=^[^\n]*?(?:Παράδειγμα|ΠΑΡΑΔΕΙΓΜΑ|Example)\s*\d*)", re.MULTILINE
+    r"(?i)(?=^[^\n]*?(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ‘Ξ΅Ξ‘Ξ”Ξ•Ξ™Ξ“ΞΞ‘|Example)\s*\d*)", re.MULTILINE
 )
 
 
 _OCR_EXAMPLE_RE = re.compile(
-    r"(?i)(?:Παράδειγμα|Example)\s*\d|string\.py|integer\.py|float\.py|boolean\.py"
+    r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d|string\.py|integer\.py|float\.py|boolean\.py"
 )
 
 
@@ -428,6 +429,22 @@ def _mmss(seconds) -> str:
     except (TypeError, ValueError):
         return "0:00"
     return f"{total // 60}:{total % 60:02d}"
+
+
+def _moment_in_question(question: str):
+    """Read "at 03:55", " στο 1:02:03" and the like as seconds.
+
+    A timestamp in the question is a pointer, not a search term: the reader is
+    naming one moment of the recording, and the answer should start from exactly
+    that moment instead of hoping the embedding lands near it.
+    """
+    match = re.search(r"\b(\d{1,2}):([0-5]\d)(?::([0-5]\d))?\b", str(question or ""))
+    if not match:
+        return None
+    first, second, third = match.groups()
+    if third is not None:
+        return int(first) * 3600 + int(second) * 60 + int(third)
+    return int(first) * 60 + int(second)
 
 
 def _excerpt_time(label: str, segments):
@@ -495,7 +512,7 @@ def _example_chunks(points, limit=8):
     """The labelled on-screen example chunks, one per heading.
 
     Two shapes exist in the wild: a slide that labels each example
-    ("Παράδειγμα 2: integer.py") and an IDE that simply opens the files
+    ("Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ± 2: integer.py") and an IDE that simply opens the files
     (string.py, boolean.py). Keying on the filename covers both, so the Greek
     heading is a bonus rather than a requirement.
     """
@@ -512,7 +529,7 @@ def _example_chunks(points, limit=8):
         # find nothing in any other course. A heading word or any source
         # filename now counts.
         heading = re.search(
-            r"(?i)(?:Παράδειγμα|Παραδειγμα|Παραδείγματα|Άσκηση|Example|Examples|"
+            r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ±ΟΞ±Ξ΄ΞµΞ―Ξ³ΞΌΞ±Ο„Ξ±|Ξ†ΟƒΞΊΞ·ΟƒΞ·|Example|Examples|"
             r"Demo|Sample|Exercise)\s*#?\s*\d*[^\n]{0,50}",
             text,
         )
@@ -584,6 +601,49 @@ def _signature_distance(left, right) -> float:
     return float(changed)
 
 
+def _index_screen_log(video_id: str, file_key: str, duration: float = 0.0) -> int:
+    """Read what is on screen once, through an API, and index it as text.
+
+    This replaces cutting frames here: the recording streams from R2 to Gemini,
+    a timestamped log comes back, and its lines join the transcript in the same
+    vector collection. The answer path does not change, and every screen claim
+    keeps the second it came from.
+    """
+    if not gemini_video.configured() or not file_key:
+        return 0
+
+    body, size = r2_service.open_object(file_key)
+    if not size or size > gemini_video.MAX_UPLOAD_BYTES:
+        try:
+            body.close()
+        except Exception:  # noqa: BLE001 - closing twice is not an error worth failing on
+            pass
+        return 0
+
+    def chunks():
+        try:
+            while True:
+                chunk = body.read(4 * 1024 * 1024)
+                if not chunk:
+                    break
+                yield chunk
+        finally:
+            try:
+                body.close()
+            except Exception:  # noqa: BLE001
+                pass
+
+    entries = gemini_video.screen_log(chunks(), size, duration)
+    segments = gemini_video.screen_segments(entries, duration)
+    if not segments:
+        return 0
+
+    vectors = create_embeddings_from_transcript({"segments": segments})
+    store_text_embeddings(video_id, vectors, id_prefix="screen")
+    print(f"[Screen] {len(segments)} screen segments indexed for {video_id}")
+    return len(segments)
+
+
 def _build_digests(segments, video_id, window_sec=300.0):
     """One structured digest per ~5-minute chunk, stored as a text segment.
 
@@ -652,7 +712,7 @@ def _build_digests(segments, video_id, window_sec=300.0):
 def _asks_for_examples(question: str) -> bool:
     """True when the question is about the worked examples."""
     return bool(
-        re.search(r"(?i)παραδείγμα|παραδειγμ|examples?|παραδειγματ", question or "")
+        re.search(r"(?i)Ο€Ξ±ΟΞ±Ξ΄ΞµΞ―Ξ³ΞΌΞ±|Ο€Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌ|examples?|Ο€Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌΞ±Ο„", question or "")
     )
 
 
@@ -677,7 +737,7 @@ def _append_on_screen_examples(candidates, segments, limit=8):
             continue
         if not _OCR_EXAMPLE_RE.search(text):
             continue
-        headings = len(re.findall(r"(?i)(?:Παράδειγμα|Example)\s*\d", text))
+        headings = len(re.findall(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d", text))
         if headings > 1 or len(text) > 420:
             continue
         if str(getattr(point, "id", "")) in existing:
@@ -688,7 +748,7 @@ def _append_on_screen_examples(candidates, segments, limit=8):
     # same code also match, and they crowd out the labelled ones.
     headed = [
         item for item in usable
-        if re.search(r"(?i)(?:Παράδειγμα|Example)\s*\d", item[0])
+        if re.search(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d", item[0])
     ]
     if len(headed) >= 2:
         usable = headed
@@ -699,7 +759,7 @@ def _append_on_screen_examples(candidates, segments, limit=8):
     for text, point in usable:
         if added >= limit:
             break
-        match = re.search(r"(?i)(?:Παράδειγμα|Example)\s*\d[^\n]{0,40}", text)
+        match = re.search(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d[^\n]{0,40}", text)
         key = re.sub(r"\s+", " ", match.group(0)).strip().lower() if match else None
         if key and key in seen_headings:
             continue
@@ -1667,16 +1727,16 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
         t_audio = time.perf_counter()
         if not media_direct and stream_transcript is None and media_transcript is None:
             extract_audio(video_path, output_audio)
-        print(f"✓ Audio extraction complete for {vid}  [{time.perf_counter()-t_audio:.1f}s]")
+        print(f"β“ Audio extraction complete for {vid}  [{time.perf_counter()-t_audio:.1f}s]")
     except RuntimeError as e:
-        print(f"✗ Direct audio extraction failed for {vid}: {e}")
+        print(f"β— Direct audio extraction failed for {vid}: {e}")
         if str(video_path).lower().startswith(("http://", "https://")):
             # Re-encoding needs a local file; let the caller fall back to
             # downloading the object from R2 and processing it like an upload.
             raise
         try:
             normalized_video = normalize_video(video_path, NORMALIZED_DIR, force=True)
-            print(f"↻ Retrying audio extraction from normalized video: {normalized_video}")
+            print(f"β†» Retrying audio extraction from normalized video: {normalized_video}")
             extract_audio(normalized_video, output_audio)
         except Exception as normalize_error:
             transcript_error = f"Could not extract audio: {normalize_error}"
@@ -1689,7 +1749,7 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
         if audio_source:
             import time as _time
             t0 = _time.perf_counter()
-            print(f"✓ Starting transcription for {vid}...")
+            print(f"β“ Starting transcription for {vid}...")
 
             if job_id:
                 _set_job_status(job_id, stage="transcribing_audio", progress=30)
@@ -1717,16 +1777,16 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
                     audio_source, on_progress=_on_transcribe_progress
                 )
             transcript_for_json = _compact_transcript_for_json(transcript)
-            print(f"✓ Transcription complete: {len(transcript_for_json.get('segments', []))} segments  [{_time.perf_counter()-t0:.1f}s]")
+            print(f"β“ Transcription complete: {len(transcript_for_json.get('segments', []))} segments  [{_time.perf_counter()-t0:.1f}s]")
 
             if job_id:
                 _set_job_status(job_id, stage="embedding_text", progress=80)
 
             t1 = _time.perf_counter()
-            print(f"↻ Creating text embeddings...")
+            print(f"β†» Creating text embeddings...")
             embeddings = create_embeddings_from_transcript(transcript_for_json)
             store_text_embeddings(vid, embeddings)
-            print(f"✓ Embeddings stored: {len(embeddings)} vectors  [{_time.perf_counter()-t1:.1f}s]")
+            print(f"β“ Embeddings stored: {len(embeddings)} vectors  [{_time.perf_counter()-t1:.1f}s]")
 
             # Compact outline per 5-minute chunk, so questions do not have to
             # re-read the whole transcript every time.
@@ -1735,27 +1795,36 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
             except Exception as digest_error:
                 print(f"[Digest] skipped: {digest_error}")
 
+            # What is on screen, read once through an API. No frames are cut, no
+            # OCR runs here: the recording goes up, a timestamped log comes back,
+            # and it is indexed as text beside the transcript. A failure at this
+            # step costs the visual answers and nothing else.
+            try:
+                _index_screen_log(vid, file_key or "", 0.0)
+            except Exception as screen_error:  # noqa: BLE001 - never fail an upload for this
+                print(f"[Screen] skipped for {vid}: {screen_error}")
+
             if job_id:
                 _set_job_status(job_id, stage="embedding_text", progress=90)
     except Exception as e:
         transcript_error = str(e)
-        print(f"✗ Transcription/embedding failed for {vid}: {e}")
+        print(f"β— Transcription/embedding failed for {vid}: {e}")
         import traceback
         traceback.print_exc()
 
     return transcript_for_json, embeddings, transcript_error
 
 
-# A lecture announces a concept before it explains one: "τι είναι X", "δηλαδή",
-# "για παράδειγμα", "θα δούμε". Those phrases mark the moments a learner would
+# A lecture announces a concept before it explains one: "Ο„ΞΉ ΞµΞ―Ξ½Ξ±ΞΉ X", "Ξ΄Ξ·Ξ»Ξ±Ξ΄Ξ®",
+# "Ξ³ΞΉΞ± Ο€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±", "ΞΈΞ± Ξ΄ΞΏΟΞΌΞµ". Those phrases mark the moments a learner would
 # want a still for, which is a different set from the frames a pixel-difference
 # detector picks -- on a slide lecture the biggest visual change is usually an
 # annotation appearing, so scene selection reliably keeps the red underlines and
 # drops the definitions.
 _CONCEPT_MARKERS = [
-    r"\bτι ε(ί|ι)ναι\b", r"\bορίζετ", r"\bορισμ", r"\bδηλαδ(ή|η)\b",
-    r"\bγια παράδειγμα\b", r"\bπαράδειγμα\b", r"\bας πούμε\b",
-    r"\bθα δούμε\b", r"\bτώρα θα\b", r"\bμάθαμε\b", r"\bπρόσεξ",
+    r"\bΟ„ΞΉ Ξµ(Ξ―|ΞΉ)Ξ½Ξ±ΞΉ\b", r"\bΞΏΟΞ―Ξ¶ΞµΟ„", r"\bΞΏΟΞΉΟƒΞΌ", r"\bΞ΄Ξ·Ξ»Ξ±Ξ΄(Ξ®|Ξ·)\b",
+    r"\bΞ³ΞΉΞ± Ο€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±\b", r"\bΟ€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±\b", r"\bΞ±Ο‚ Ο€ΞΏΟΞΌΞµ\b",
+    r"\bΞΈΞ± Ξ΄ΞΏΟΞΌΞµ\b", r"\bΟ„ΟΟΞ± ΞΈΞ±\b", r"\bΞΌΞ¬ΞΈΞ±ΞΌΞµ\b", r"\bΟ€ΟΟΟƒΞµΞΎ",
     r"\bwhat is\b", r"\bdefinition\b", r"\bfor example\b",
 ]
 _CONCEPT_PATTERN = re.compile("|".join(_CONCEPT_MARKERS), re.IGNORECASE)
@@ -1786,7 +1855,7 @@ def _concept_moments(segments, min_gap_sec=20.0, limit=40):
 
 
 _EXAMPLE_HEADING_RE = re.compile(
-    r"(?i)(?=^\s*#?\s*(?:Παράδειγμα|Example|ΠΑΡΑΔΕΙΓΜΑ)\s+\d+)", re.MULTILINE
+    r"(?i)(?=^\s*#?\s*(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example|Ξ Ξ‘Ξ΅Ξ‘Ξ”Ξ•Ξ™Ξ“ΞΞ‘)\s+\d+)", re.MULTILINE
 )
 
 
@@ -2377,9 +2446,268 @@ async def download_youtube(
     }
 
 
+# β”€β”€ uploads that arrive in pieces β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
+# A two hour lecture is one to two gigabytes. It cannot arrive as one request:
+# the framework spools the body to /tmp first, so a single POST needs as much
+# free disk as the file, and a dropped connection means starting over. These
+# four endpoints take the file in 16 MB parts straight into R2, remember what
+# arrived so a retry resumes instead of restarting, and never hold more than one
+# part in memory.
+UPLOAD_SESSIONS_DIR = BASE_DIR / "state" / "uploads"
+UPLOAD_SESSIONS_DIR.mkdir(parents=True, exist_ok=True)
+UPLOAD_PART_BYTES = int(float(os.getenv("UPLOAD_PART_MB", "16") or "16") * 1024 * 1024)
+UPLOAD_PART_LIMIT = UPLOAD_PART_BYTES + 1024 * 1024
+MAX_UPLOAD_PARTS = 8192
+
+
+class UploadCreateRequest(BaseModel):
+    file_name: str
+    content_type: str = "video/mp4"
+    size: int | None = None
+
+
+class UploadCompleteRequest(BaseModel):
+    upload_id: str
+    parts: list[dict] | None = None
+
+
+class UploadAbortRequest(BaseModel):
+    upload_id: str
+
+
+def _upload_session_path(upload_id: str) -> Path:
+    """The client handle is a short uuid, never the R2 id (which is enormous)."""
+    safe = re.sub(r"[^A-Za-z0-9_-]", "", str(upload_id or ""))[:64]
+    if not safe:
+        raise HTTPException(status_code=400, detail="Invalid upload id")
+    return UPLOAD_SESSIONS_DIR / f"{safe}.json"
+
+
+def _save_upload_session(session: dict) -> None:
+    path = _upload_session_path(session["upload_id"])
+    temporary = path.with_suffix(".json.tmp")
+    temporary.write_text(json.dumps(session), encoding="utf-8")
+    temporary.replace(path)
+
+
+def _load_upload_session(upload_id: str) -> dict:
+    path = _upload_session_path(upload_id)
+    try:
+        return json.loads(path.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        raise HTTPException(status_code=404, detail="This upload is no longer open. Start it again.")
+
+
+def _drop_upload_session(upload_id: str) -> None:
+    try:
+        _upload_session_path(upload_id).unlink(missing_ok=True)
+    except OSError:
+        pass
+
+
+def _start_video_job(owner_id: str, file_key: str, display_name: str, requested_video_id: str = "") -> dict:
+    """Register the video and hand it to a worker. Shared by both upload paths."""
+    video_id = video_registry.scoped_id(
+        owner_id,
+        (requested_video_id or "").strip()
+        or (Path(r2_service.sanitize_file_name(display_name)).stem or "video"),
+    )
+    video_registry.register(video_id, owner_id, file_key)
+
+    job_id = str(uuid.uuid4())
+    job_store.create(
+        job_id,
+        status="processing",
+        stage="queued",
+        progress=5,
+        kind="video",
+        video_id=video_id,
+    )
+    JOBS[job_id] = {
+        "job_id": job_id,
+        "status": "processing",
+        "stage": "queued",
+        "progress": 5,
+        "error": None,
+        "result": None,
+    }
+    job_store.enqueue(
+        {
+            "kind": "video",
+            "job_id": job_id,
+            "owner_id": owner_id,
+            "file_key": file_key,
+            "display_name": display_name,
+            "video_id": video_id,
+            "chunk_index": None,
+            "chunk_count": None,
+            "chunk_offset": None,
+        }
+    )
+    print(f"[Upload] queued video job {job_id} ({display_name})")
+    return {
+        "job_id": job_id,
+        "status": "processing",
+        "stage": "queued",
+        "progress": 5,
+        "status_url": f"/upload-status/{job_id}",
+        "video_id": video_id,
+        "file_key": file_key,
+    }
+
+
+@app.post("/api/upload/create")
+async def api_upload_create(req: UploadCreateRequest, request: Request):
+    """Open a multipart upload and tell the client how to slice the file."""
+    user_id = _current_user(request)
+    if not (req.file_name or "").strip():
+        raise HTTPException(status_code=400, detail="Missing file name")
+    if req.size and int(req.size) > MAX_VIDEO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Recording is larger than {MAX_VIDEO_BYTES // (1024 ** 3)} GB",
+        )
+    try:
+        prefix = user_scope.directory("videos", user_id)
+    except (ValueError, RuntimeError) as scope_error:
+        raise HTTPException(status_code=503, detail=str(scope_error))
+    try:
+        opened = await run_in_threadpool(
+            r2_service.create_multipart_upload,
+            req.file_name,
+            req.content_type,
+            prefix,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+    handle = uuid.uuid4().hex
+    _save_upload_session(
+        {
+            "upload_id": handle,
+            "r2_upload_id": opened["upload_id"],
+            "file_key": opened["file_key"],
+            "content_type": opened["content_type"],
+            "file_name": req.file_name,
+            "size": int(req.size or 0),
+            "owner_id": user_id,
+            "created_at": time.time(),
+            "parts": [],
+        }
+    )
+    return {
+        "upload_id": handle,
+        "part_size": UPLOAD_PART_BYTES,
+        "file_key": opened["file_key"],
+        "content_type": opened["content_type"],
+    }
+
+
+@app.put("/api/upload/part")
+async def api_upload_part(request: Request, upload_id: str, part: int):
+    """Take one part as a raw body and put it straight into R2.
+
+    Raw bytes, not multipart: the whole point is that this request is small, so
+    it is read as a stream and nothing is written to this server's disk.
+    """
+    user_id = _current_user(request)
+    session = _load_upload_session(upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if not 1 <= int(part) <= MAX_UPLOAD_PARTS:
+        raise HTTPException(status_code=400, detail="Part number out of range")
+
+    buffer = bytearray()
+    async for chunk in request.stream():
+        buffer.extend(chunk)
+        if len(buffer) > UPLOAD_PART_LIMIT:
+            raise HTTPException(status_code=413, detail="Part is too large")
+    if not buffer:
+        raise HTTPException(status_code=400, detail="Empty part")
+
+    try:
+        etag = await run_in_threadpool(
+            r2_service.upload_multipart_part,
+            session["file_key"],
+            session.get("r2_upload_id") or upload_id,
+            int(part),
+            bytes(buffer),
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+    session["parts"] = [
+        entry for entry in session.get("parts", []) if int(entry.get("part", 0)) != int(part)
+    ] + [{"part": int(part), "etag": etag}]
+    _save_upload_session(session)
+    return {"part": int(part), "etag": etag, "received": len(buffer)}
+
+
+@app.post("/api/upload/complete")
+async def api_upload_complete(req: UploadCompleteRequest, request: Request):
+    """Close the multipart upload and queue the analysis."""
+    user_id = _current_user(request)
+    session = _load_upload_session(req.upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+
+    parts = req.parts or session.get("parts") or []
+    if not parts:
+        raise HTTPException(status_code=400, detail="No parts arrived for this upload")
+    if len(parts) > MAX_UPLOAD_PARTS:
+        raise HTTPException(status_code=400, detail="Too many parts")
+
+    try:
+        await run_in_threadpool(
+            r2_service.complete_multipart_upload,
+            session["file_key"],
+            session.get("r2_upload_id") or req.upload_id,
+            parts,
+        )
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+    _drop_upload_session(req.upload_id)
+    return _start_video_job(user_id, session["file_key"], session.get("file_name") or "video.mp4")
+
+
+@app.post("/api/upload/abort")
+async def api_upload_abort(req: UploadAbortRequest, request: Request):
+    """Stop an upload and stop paying for its parts."""
+    user_id = _current_user(request)
+    session = _load_upload_session(req.upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    await run_in_threadpool(
+        r2_service.abort_multipart_upload,
+        session["file_key"],
+        session.get("r2_upload_id") or req.upload_id,
+    )
+    _drop_upload_session(req.upload_id)
+    return {"ok": True}
+
+
+@app.get("/api/upload/progress")
+async def api_upload_progress(upload_id: str, request: Request):
+    """Which parts have landed, so a reloaded page resumes instead of restarting."""
+    user_id = _current_user(request)
+    session = _load_upload_session(upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    return {
+        "upload_id": upload_id,
+        "file_name": session.get("file_name"),
+        "part_size": UPLOAD_PART_BYTES,
+        "parts": sorted(int(entry["part"]) for entry in session.get("parts", [])),
+    }
+
+
 @app.post('/uploadfile/')
-async def create_upload_file(
-    request: Request,
+async def create_upload_file(    request: Request,
     background_tasks: BackgroundTasks,
     file_upload: UploadFile,
     video_id: str | None = Form(None),
@@ -3153,7 +3481,7 @@ def _ask_impl(req: Question):
 
         if summary_mode:
             # For summaries, fetch ALL stored segments in chronological order
-            # instead of doing a single semantic search — that way the LLM
+            # instead of doing a single semantic search β€” that way the LLM
             # sees the whole video, not just segments close to the word
             # "summary" in embedding space.
             all_segments = scroll_all_text(video_id=current_video_id)
@@ -3178,6 +3506,25 @@ def _ask_impl(req: Question):
             query_embedding = embed_query(question)
             all_points = []
             text_results = search_text(query_embedding, limit=12, video_id=current_video_id)
+
+            # A question that names a second is a lookup, not a similarity
+            # search: "what was on screen at 03:55" must land on the segment
+            # covering 03:55, even when the wording is Greek and the indexed
+            # line is English. Without this the log was there but unreachable.
+            asked_moment = _moment_in_question(question)
+            moment_point = None
+            if asked_moment is not None:
+                try:
+                    for point in scroll_all_text(video_id=current_video_id):
+                        start = point.payload.get("start")
+                        if start is None:
+                            continue
+                        end = point.payload.get("end") or start
+                        if float(start) <= asked_moment <= float(end):
+                            moment_point = point
+                            break
+                except Exception as moment_error:  # noqa: BLE001 - a lookup is a bonus
+                    print(f"[Ask] moment lookup skipped: {moment_error}")
 
             # Hybrid rerank: vector search alone cannot separate the examples --
             # every segment reads "another example, I declare a variable" -- and
@@ -3217,6 +3564,13 @@ def _ask_impl(req: Question):
             context_candidates = [
                 r for r in text_results if r.score >= CONTEXT_MIN_SCORE
             ] or text_results[:4]
+            # The second the reader named outranks the semantic filter: a
+            # scroll has no similarity score, but it is an exact hit on the
+            # moment they asked about, so it goes to the front of the context.
+            if moment_point is not None:
+                context_candidates = [moment_point] + [
+                    r for r in context_candidates if str(r.id) != str(moment_point.id)
+                ]
 
             # Include each match's immediate chronological neighbors so the
             # LLM sees full, continuous explanations (e.g. an automaton's
@@ -3631,7 +3985,7 @@ MAX_DOCUMENT_BYTES = 40 * 1024 * 1024
 # A recording is sampled video, not a film library: 2 GB is a two hour lecture at
 # a generous bitrate. The ceiling exists so one account cannot fill the bucket
 # (or this container's /tmp) with a single request.
-MAX_VIDEO_BYTES = int(float(os.getenv("MAX_VIDEO_GB", "2") or "2") * 1024 ** 3)
+MAX_VIDEO_BYTES = int(float(os.getenv("MAX_VIDEO_GB", "4") or "4") * 1024 ** 3)
 
 _DOCUMENT_CONTENT_TYPES = {
     ".pdf": "application/pdf",
@@ -4182,10 +4536,10 @@ def _chapter_index(chapters: list, question: str, history: list) -> int:
     if named is not None:
         return named
 
-    # "Κεφάλαιο 3" / "chapter 3" is a number, not a title: the reader counted the
+    # "ΞΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ 3" / "chapter 3" is a number, not a title: the reader counted the
     # chapters themselves, and the outline's third entry is the one they mean.
     counted = re.search(
-        r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*(\d{1,2})\b", _fold(question)
+        r"(?:chapter|section|ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ|ΞµΞ½ΞΏΟ„Ξ·Ο„Ξ±)\s*#?\s*(\d{1,2})\b", _fold(question)
     )
     if counted:
         position = int(counted.group(1)) - 1
@@ -4199,12 +4553,12 @@ def _chapter_index(chapters: list, question: str, history: list) -> int:
             "continue",
             "go on",
             "next",
-            "συνέχ",
-            "συνεχ",
-            "επόμεν",
-            "επομεν",
-            "παρακάτω",
-            "παρακατω",
+            "ΟƒΟ…Ξ½Ξ­Ο‡",
+            "ΟƒΟ…Ξ½ΞµΟ‡",
+            "ΞµΟ€ΟΞΌΞµΞ½",
+            "ΞµΟ€ΞΏΞΌΞµΞ½",
+            "Ο€Ξ±ΟΞ±ΞΊΞ¬Ο„Ο‰",
+            "Ο€Ξ±ΟΞ±ΞΊΞ±Ο„Ο‰",
         )
     ):
         for turn in reversed(history or []):
@@ -4293,7 +4647,7 @@ def _warm_document_summary(document: dict) -> None:
 
     answer_language = _document_language(document) or "English"
     question = (
-        "δώσε μια περίληψη του εγγράφου με τα βασικά σημεία"
+        "Ξ΄ΟΟƒΞµ ΞΌΞΉΞ± Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ· Ο„ΞΏΟ… ΞµΞ³Ξ³ΟΞ¬Ο†ΞΏΟ… ΞΌΞµ Ο„Ξ± Ξ²Ξ±ΟƒΞΉΞΊΞ¬ ΟƒΞ·ΞΌΞµΞ―Ξ±"
         if answer_language == "Greek"
         else "give a summary of the document with the main points"
     )
@@ -4400,7 +4754,7 @@ def _ensure_chat(doc_id: str, chat_id: str | None, question: str = "") -> dict:
 
         identifier = chat_id or f"chat_{uuid.uuid4().hex[:10]}"
         title = (question or "New chat").strip()
-        title = (title[:60] + "…") if len(title) > 60 else (title or "New chat")
+        title = (title[:60] + "β€¦") if len(title) > 60 else (title or "New chat")
         chat = {
             "id": identifier,
             "title": title,
@@ -4426,7 +4780,7 @@ def _append_turn(doc_id: str, chat_id: str | None, question: str, answer: str, p
         # thread, instead of leaving every entry as "New chat".
         if not messages and (chat.get("title") or "New chat") in ("New chat", ""):
             title = (question or "New chat").strip()
-            chat["title"] = (title[:60] + "…") if len(title) > 60 else (title or "New chat")
+            chat["title"] = (title[:60] + "β€¦") if len(title) > 60 else (title or "New chat")
         messages.append({"role": "user", "content": question, "at": time.time()})
         messages.append(
             {
@@ -5154,7 +5508,7 @@ async def api_get_document(doc_id: str, request: Request):
         "page_count": document.get("page_count"),
         "indexed_pages": document.get("indexed_pages") or [],
         "pages": document.get("pages") or [],
-        # Lets the chat label things in the document's own language ("Απάντηση:"
+        # Lets the chat label things in the document's own language ("Ξ‘Ο€Ξ¬Ξ½Ο„Ξ·ΟƒΞ·:"
         # for a Greek handout) instead of hard-coding English.
         "language": _document_language(document),
         # Direct from R2 when the bucket allows this origin, relayed by the API
@@ -6294,3 +6648,4 @@ def _mirror_api_routes() -> None:
 
 
 _mirror_api_routes()
+

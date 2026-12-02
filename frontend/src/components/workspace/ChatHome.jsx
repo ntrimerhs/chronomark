@@ -20,6 +20,7 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
+import { needsChunkedUpload, uploadVideoInParts } from '../../lib/chunkedUpload.js'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
 import DocxViewer from '../common/DocxViewer.jsx'
@@ -816,10 +817,16 @@ export default function ChatHome() {
           return
         }
 
-        const { data } = await axios.post(`${API_BASE_URL}/uploadfile/`, form, {
-          timeout: 3600000,
-          onUploadProgress,
-        })
+        // A lecture is bigger than one request should be: in parts it needs no
+        // disk on the server and a dropped part is retried, not the whole file.
+        const data = needsChunkedUpload(file)
+          ? await uploadVideoInParts({ file, onProgress: setProgress })
+          : (
+              await axios.post(`${API_BASE_URL}/uploadfile/`, form, {
+                timeout: 3600000,
+                onUploadProgress,
+              })
+            ).data
         setStatus('transcribing')
         await waitForJob(data.job_id)
         setProgress(100)
