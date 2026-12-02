@@ -3257,7 +3257,7 @@ def _ask_impl(req: Question):
         )
         # Lengths, never content: the transcript is the most sensitive thing
         # this app holds, and stdout lands in `docker logs` with no retention.
-        print(f"[Ask] context {len(context)} chars, video {video_id}")
+        print(f"[Ask] context {len(context)} chars, video {current_video_id}")
 
         if summary_mode and context:
             answer_language = _detect_transcript_language(context)
