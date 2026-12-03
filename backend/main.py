@@ -1146,55 +1146,129 @@ def _clean_example_rows(rows: list, limit: int = 10) -> list:
     return unique[:limit]
 
 
-def _example_row_text(index: int, row: dict) -> str:
-    """One example, as the reader sees it."""
-    title = " ".join(str(row.get("title") or "").split())
-    detail = " ".join(str(row.get("detail") or "").split())
+def _example_block_text(row: dict) -> str:
+    """One example as it appears inside a section: the moment, the name, the code."""
+    title = " ".join(str(row.get("title") or "").split()) or "παράδειγμα"
     code = str(row.get("code") or "").strip()
     stamp = str(row.get("t") or "").strip()
-    heading = f"**{index}.** "
-    if stamp:
-        heading += f"`{stamp}` — "
-    heading += f"**{title or 'Παράδειγμα'}**"
-    text = heading
-    if detail:
-        text += f"\n{detail}"
-    if code:
-        text += "\n\n```\n" + code + "\n```"
-    return text
+    caption = f"**`{stamp}` · {title}**" if stamp else f"**{title}**"
+    fence = "python" if re.search(r"^\s*(?:print\(|[A-Za-z_]\w*\s*=|for |if |def )", code) else ""
+    return f"{caption}\n\n```{fence}\n{code}\n```"
 
 
-def _place_examples(answer: str, rows: list, language: str = "Greek") -> str:
-    """Keep each example where the prose put it, and add only what is missing.
+_MARKER_RE = re.compile(r"\[\[\s*example\s*[:\-]?\s*(\d+)\s*\]\]", re.IGNORECASE)
 
-    The summary is asked to carry every example inside the section that explains
-    it, which is where a reader looks for it: the print example under the
-    paragraph about print, not in a list after everything else. An example the
-    model dropped is appended at the end, because a missing example is worse than
-    a misplaced one, and every json block is removed whether it parsed or not --
-    a reader must never see the raw array.
+
+def _sections(prose: str) -> list[tuple[int, int, str]]:
+    """(first block, last block, text) for every `###` section of the prose."""
+    blocks = prose.split("\n\n")
+    starts = [index for index, block in enumerate(blocks) if block.lstrip().startswith("#")]
+    if not starts:
+        return [(0, len(blocks) - 1, prose)] if blocks else []
+    sections = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] - 1 if position + 1 < len(starts) else len(blocks) - 1
+        sections.append((start, end, "\n\n".join(blocks[start : end + 1])))
+    return sections
+
+
+def _best_section(sections: list, row: dict):
+    """The section that talks about this example, by the words in its code."""
+    literal = _longest_literal(row.get("code"))
+    words = [
+        word
+        for word in re.findall(r"[^\W\d_]{4,}", str(row.get("title") or "") + " " + literal)
+        if word.lower() not in {"print", "παράδειγμα", "γραμμές"}
+    ]
+    best, best_score = None, 0
+    for section in sections:
+        text = section[2].lower()
+        score = 0
+        if literal and literal.lower() in text:
+            score += 10
+        score += sum(1 for word in words if word.lower() in text)
+        if score > best_score:
+            best, best_score = section, score
+    return best if best_score > 0 else None
+
+
+def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
+    """Put every example, as a code block, in the section that explains it.
+
+    The model is asked for the section and for a marker (`[[example:3]]`) instead
+    of the code: it decides placement, which it is good at, and this decides
+    content, which it is not -- a retyped line differs from the line on screen.
+    An example whose marker never arrived is put in the section that talks about
+    it, matched on the words of its own code, and only a section that matches
+    nothing leaves it at the end of the answer.
     """
-    text = str(answer or "")
-    prose = _EXAMPLES_BLOCK_RE.sub("", text)
-    unterminated = prose.find("```json")
+    text = _EXAMPLES_BLOCK_RE.sub("", str(answer or ""))
+    unterminated = text.find("```json")
     if unterminated != -1:
-        prose = prose[:unterminated]
-    prose = prose.rstrip()
+        text = text[:unterminated]
+    text = text.rstrip()
 
     if not rows:
-        return prose
+        return _MARKER_RE.sub("", text)
 
-    letters = _code_letters(prose)
-    missing = [row for row in rows if _code_letters(row.get("code")) not in letters]
-    if not missing:
-        return prose
+    placed = 0
 
-    heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
-    rendered = "\n\n".join(
-        _example_row_text(index, row) for index, row in enumerate(missing, start=1)
-    )
-    print(f"[Summary] {len(missing)} example(s) the prose did not carry, appended")
-    return f"{prose}\n\n## {heading}\n\n{rendered}\n"
+    def _replace(match):
+        nonlocal placed
+        try:
+            index = int(match.group(1)) - 1
+        except ValueError:
+            return ""
+        if index < 0 or index >= len(rows):
+            return ""
+        row = rows[index]
+        # The model sometimes writes the code anyway; adding it twice reads as
+        # two examples.
+        if _code_letters(row.get("code")) in _code_letters(text):
+            return ""
+        placed += 1
+        # A marker sits on its own line; the block needs a paragraph break on
+        # both sides or markdown glues the caption to the sentence above it.
+        return "\n\n" + _example_block_text(row) + "\n\n"
+
+    text = _MARKER_RE.sub(_replace, text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+
+    # Whatever has no marker and no block yet is looked for by its own words.
+    present = _code_letters(text)
+    leftover = [
+        row for row in rows if _code_letters(row.get("code")) not in present
+    ]
+    if leftover:
+        blocks = text.split("\n\n")
+        sections = _sections(text)
+        additions = {}
+        still_missing = []
+        for row in leftover:
+            section = _best_section(sections, row)
+            if section is None:
+                still_missing.append(row)
+                continue
+            additions.setdefault((section[0], section[1]), []).append(row)
+        # Bottom-up, so the indexes of the sections above stay valid, and in
+        # chronological order inside a section: the reader meets the examples in
+        # the order the video showed them.
+        for (start, end), group in sorted(
+            additions.items(), key=lambda item: item[0][1], reverse=True
+        ):
+            group.sort(key=lambda item: _stamp_seconds(item.get("t")))
+            blocks.insert(end + 1, "\n\n".join(_example_block_text(row) for row in group))
+            placed += len(group)
+        text = "\n\n".join(blocks)
+        leftover = still_missing
+
+    if leftover:
+        heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
+        rendered = "\n\n".join(_example_block_text(row) for row in leftover)
+        text = f"{text}\n\n## {heading}\n\n{rendered}"
+        print(f"[Summary] {len(leftover)} example(s) with no section of their own, appended")
+    print(f"[Summary] {placed} example block(s) placed in the prose")
+    return text + "\n"
 
 
 def _append_on_screen_examples(candidates, segments, limit=8):
@@ -4503,7 +4577,7 @@ def _ask_impl(req: Question):
             # The examples belong in the section that explains them, and the
             # model is the one that knows which section that is. What it left out
             # is added at the end rather than lost.
-            answer = _place_examples(answer, summary_examples, answer_language)
+            answer = _insert_examples(answer, summary_examples, answer_language)
 
         # The LLM writes inline `mm:ss` markers (in backticks) citing the
         # excerpts it was given. It paraphrases those "[mm:ss-mm:ss]" tags and
