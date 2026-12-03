@@ -25,6 +25,7 @@ from whisper import (
 )
 import base64
 import asyncio
+import difflib
 import hashlib
 import json
 from urllib.parse import urlparse
@@ -1261,7 +1262,52 @@ def _section_for_moment(sections: list, seconds: float | None):
     return timed[0] if seconds <= timed[0]["seconds"] else None
 
 
-def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
+_MODEL_FENCE_RE = re.compile(r"```[^\n`]*\n(.*?)```", re.S)
+
+
+def _match_row_for_block(block_code: str, rows: list, used: set):
+    """Which example a block the model wrote is trying to be, if any."""
+    letters = _code_letters(block_code)
+    best, best_ratio = None, 0.0
+    for index, row in enumerate(rows):
+        if index in used:
+            continue
+        ratio = difflib.SequenceMatcher(None, letters, _code_letters(row.get("code"))).ratio()
+        if ratio > best_ratio:
+            best, best_ratio = index, ratio
+    return best if best_ratio >= 0.6 else None
+
+
+def _from_the_record(block_code: str, source_letters: str) -> bool:
+    """True when a block is a short piece of the screen the model merely copied.
+
+    A block that matches no example can still be the terminal transcript of the
+    frame, which is worth keeping. The test is the record: every line of it has to
+    exist in what the OCR read, it has to be short, and it has to look like code
+    or output rather than a slide's bullet text pasted into a fence.
+    """
+    if not source_letters:
+        return False
+    text = str(block_code or "").strip()
+    if not text or len(text) > 600:
+        return False
+    lines = [line for line in text.splitlines() if len(line.strip()) >= 3]
+    if not lines or len(lines) > 8:
+        return False
+    if not all(_code_letters(line) in source_letters for line in lines):
+        return False
+    looks_like_code = sum(
+        1
+        for line in lines
+        if _CODE_LINE_RE.match(line.strip())
+        or re.search(r"(exe|\.py\b|exit code|>>>|\$ |C:\\)", line)
+    )
+    return looks_like_code * 2 >= len(lines)
+
+
+def _insert_examples(
+    answer: str, rows: list, language: str = "Greek", source_text: str = ""
+) -> str:
     """Put every example, as a code block, at its moment in the walk-through.
 
     The model writes the summary and a marker (`[[example:3]]`) where the example
@@ -1281,15 +1327,31 @@ def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
     if not rows:
         return _MARKER_RE.sub("", text)
 
-    # Every fenced block the model wrote goes. It was told not to write code, and
-    # the code it writes is its own reconstruction: print("Hello World") where the
-    # screen had print("Hello World!"), "How are you" where the lecturer typed
-    # "how are you". A block in this answer must be the one the record holds.
-    text = re.sub(r"```[^\n`]*\n.*?```", "", text, flags=re.S)
-    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
-
+    # The model was told not to write code, and the code it writes is its own
+    # reconstruction: print("Hello World") where the screen had
+    # print("Hello World!"), "How are you" where the lecturer typed "how are
+    # you". A block that is trying to be an example we hold is replaced by the
+    # real one, in the same place, so the sentence that introduces it still
+    # introduces something. A block that is text the screen carried (a terminal
+    # transcript) stays as it is. Anything else was invented and goes.
+    source_letters = _code_letters(source_text)
     placed = 0
     used = set()
+
+    def _model_block(match):
+        nonlocal placed
+        code = match.group(1)
+        index = _match_row_for_block(code, rows, used)
+        if index is not None:
+            used.add(index)
+            placed += 1
+            return "\n\n" + _example_block_text(rows[index]) + "\n\n"
+        if _from_the_record(code, source_letters):
+            return match.group(0)
+        return ""
+
+    text = _MODEL_FENCE_RE.sub(_model_block, text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
 
     def _replace(match):
         nonlocal placed
@@ -4656,10 +4718,18 @@ def _ask_impl(req: Question):
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
 
         if summary_mode:
-            # The examples belong in the section that explains them, and the
-            # model is the one that knows which section that is. What it left out
-            # is added at the end rather than lost.
-            answer = _insert_examples(answer, summary_examples, answer_language)
+            # The walk is the model's; every code block in it comes from the
+            # record. A block the model wrote that is trying to be one of ours is
+            # swapped for the real one in the same place, which keeps the sentence
+            # that introduces it meaningful.
+            record_text = "\n".join(
+                (point.payload.get("text") or "")
+                for point in sorted_results
+                if _is_screen_payload(point.payload)
+            )
+            answer = _insert_examples(
+                answer, summary_examples, answer_language, source_text=record_text
+            )
 
         # The LLM writes inline `mm:ss` markers (in backticks) citing the
         # excerpts it was given. It paraphrases those "[mm:ss-mm:ss]" tags and
