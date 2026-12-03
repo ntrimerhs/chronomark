@@ -1342,6 +1342,7 @@ def ask_llama(
     summary_mode: bool = False,
     transcript_available: bool = True,
     images: list[str] | None = None,
+    examples: list | None = None,
 ):
     has_screen = screen_material_in(context)
     screen_instruction = ""
@@ -1389,22 +1390,23 @@ def ask_llama(
             "lines read off the screen.\n"
             "Write a thorough summary that covers the main topic, every "
             "significant concept, and the overall flow.\n"
-            "The prose never lists the examples: it says what the lecture is "
-            "about, the array below carries the examples, and no example is "
-            "described twice.\n"
-            "After the prose, a short paragraph of relevant general knowledge "
-            "that gives the reader useful context. Keep the tone clear and "
-            "educational.\n"
-            "Then the examples, as the LAST thing in your reply, in one fenced "
-            "json block with nothing after it, one object per example, in "
-            "chronological order, each example exactly once even when it is shown "
-            "twice in the recording (use the second it first appears):\n"
-            '```json\n[{"t": "M:SS", "title": "three words naming the example", '
-            '"detail": "one sentence on what it demonstrates", '
-            '"code": "the exact code or text as shown, or empty"}]\n```\n'
-            "Every example the lecture gives belongs in that array: the ones the "
-            "lecturer talks about and the ones that only exist on screen. Leave "
-            "one out and the reader will notice.\n"
+            "A short list of the examples the video really shows is given below "
+            "the excerpts, each with the second it was on screen and the code "
+            "exactly as it appeared. Every one of them belongs in the summary, "
+            "and each belongs in the section that explains it: the example about "
+            "a function goes in the paragraph about functions, the one about "
+            "strings in the paragraph about strings, the one about order of "
+            "execution where that is explained. Put the code in a fenced block "
+            "inside that section, with one sentence saying what the reader sees "
+            "there, and the moment it appeared as an inline citation. Copy the "
+            "code exactly as it is given; do not retype it from memory, do not "
+            "tidy it, and do not add an example of your own.\n"
+            "Never collect the examples in a list at the end and never describe "
+            "the same example twice: a reader wants the code where the concept "
+            "is explained, not an appendix.\n"
+            "After the sections, a closing paragraph of relevant general "
+            "knowledge that gives the reader useful context. Keep the tone clear "
+            "and educational.\n"
         )
     else:
         style_instruction = (
@@ -1575,6 +1577,30 @@ def ask_llama(
         if role in ("user", "assistant") and content:
             messages.append({"role": role, "content": content})
 
+    examples_text = ""
+    if summary_mode and examples:
+        lines = []
+        for index, item in enumerate(examples, start=1):
+            item = item or {}
+            stamp = str(item.get("t") or "").strip()
+            what = " ".join(str(item.get("detail") or item.get("title") or "").split())
+            code = str(item.get("code") or "").strip()
+            head = f"{index}."
+            if stamp:
+                head += f" [{stamp}]"
+            if what:
+                head += f" {what}"
+            entry = head
+            if code:
+                entry += "\n```\n" + code + "\n```"
+            lines.append(entry)
+        examples_text = (
+            "The examples the video shows, each with the second it was on screen "
+            "and the code exactly as it appeared. Put each one in the section "
+            "that explains it, in this order, with exactly this code:\n\n"
+            + "\n\n".join(lines)
+        )
+
     def messages_for(backend: str):
         """Same conversation, with the transcript trimmed to that backend's window."""
         limit = _MAX_CONTEXT_CHARS[backend]
@@ -1582,11 +1608,10 @@ def ask_llama(
         if len(trimmed) > limit:
             trimmed = trimmed[:limit] + "\n[...transcript truncated...]"
 
-        text = (
-            f"Transcript excerpts:\n{trimmed}\n\nQuestion:\n{question}"
-            if transcript_available
-            else f"Question:\n{question}"
-        )
+        text = f"Transcript excerpts:\n{trimmed}" if transcript_available else ""
+        if examples_text:
+            text = (text + "\n\n" if text else "") + examples_text
+        text = (text + "\n\n" if text else "") + f"Question:\n{question}"
 
         # Images only reach a vision-capable backend. The HF fallback is
         # text-only, so it gets the plain string rather than a request it would

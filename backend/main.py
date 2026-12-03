@@ -1006,16 +1006,16 @@ def _stamp_seconds(stamp: str) -> int:
     return 10**6
 
 
-def _examples_from_material(material: list, labels: list, limit: int = 12) -> list:
+def _examples_from_material(material: list, limit: int = 12) -> list:
     """The examples list, built from the segments themselves.
 
     Letting the model decide the membership made two runs of the same summary
-    disagree -- three examples one time, five the next -- because the prose had
-    already named some of them and the array is written by the same model that
-    wrote the prose. The segments are the fixed thing: every kept segment whose
-    text contains code is an example, deduplicated by the code itself and ordered
-    by its second. The model is used for what it is good at, the title and the one
-    sentence, matched back to the segment by that same code.
+    disagree -- three examples one time, five the next -- because the array was
+    written by the same model that wrote the prose and it forgot whichever one it
+    had already described. The segments are the fixed thing: every kept segment
+    whose text contains code is a candidate, deduplicated by the code itself and
+    ordered by its second. The model is used for what it is good at: deciding
+    which section each example belongs to.
     """
     rows = []
     codes = []
@@ -1031,11 +1031,12 @@ def _examples_from_material(material: list, labels: list, limit: int = 12) -> li
             found = re.match(r"\s*\[(\d{1,2}):(\d{2})\]", payload.get("text") or "")
             if found:
                 start = int(found.group(1)) * 60 + int(found.group(2))
-        # A zero is not a timestamp, it is a segment indexed before the times were
-        # kept: saying "0:00" for the fourth example would be a lie.
+        # A zero is a real moment (the first slide is on screen at 0:00 only when
+        # the segment says so), so the test is whether the payload carried a time
+        # at all, not whether that time is positive.
         stamp = (
             f"{int(start) // 60}:{int(start) % 60:02d}"
-            if isinstance(start, (int, float)) and start > 0
+            if isinstance(start, (int, float)) and start >= 0
             else ""
         )
         for code in _code_blocks(payload.get("text") or ""):
@@ -1048,98 +1049,152 @@ def _examples_from_material(material: list, labels: list, limit: int = 12) -> li
             # so the list read differently every time even when it held the same
             # examples. The list is built from the segments, and a list built from
             # the same segments says the same thing tomorrow.
-            label = {}
-            title = " ".join(str(label.get("title") or "").split()) or _title_for_code(code)
-            detail = " ".join(str(label.get("detail") or "").split()) or _clean_detail(
-                payload.get("text") or ""
+            rows.append(
+                {
+                    "t": stamp,
+                    "title": _title_for_code(code),
+                    "detail": _clean_detail(payload.get("text") or ""),
+                    "code": code,
+                }
             )
-            rows.append({"t": stamp, "title": title, "detail": detail, "code": code})
 
     rows.sort(key=lambda item: _stamp_seconds(item.get("t")))
     return rows[:limit]
 
 
-def _render_examples(answer: str, language: str = "Greek", material: list | None = None) -> str:
-    """Render the examples list ourselves, from the array the model returns.
+def _balanced_code(code: str) -> bool:
+    """False for code a frame cut in half.
 
-    The model finds the examples well and formats them inconsistently: one reply
-    numbered them, the next repeated half in the prose, the next left the third
-    out because the slide was crowded. So it is asked for data, not styling: a
-    JSON array of {t, title, detail, code}. The numbered list, its order and its
-    punctuation are produced here.
-
-    A reply that runs out of budget mid-array is handled too: the complete
-    objects are salvaged, and every json block is removed from the prose whether
-    it parsed or not, because a reader must never see the raw array -- that is
-    what the second summary did, twice, when the continuation started it again.
+    OCR of a line that is still being typed, or of a line under the text cursor,
+    comes back with an unbalanced quote -- `print('Hello World!")` -- and a
+    reader takes that for the code the lecturer wrote.
     """
-    text = answer or ""
-    blocks = list(_EXAMPLES_BLOCK_RE.finditer(text))
-    items = []
-    for block in blocks:
-        try:
-            parsed = json.loads(block.group(1))
-        except ValueError:
-            continue
-        if isinstance(parsed, list) and parsed:
-            items = [item for item in parsed if isinstance(item, dict)]
-            break
-    if not items:
-        for block in blocks:
-            items.extend(_salvage_objects(block.group(1)))
+    for mark in ("'", '"'):
+        if code.count(mark) % 2:
+            return False
+    return code.count("(") == code.count(")")
 
-    # Unique by second and code: a continuation can repeat the array from the top.
-    unique = []
+
+def _code_letters(code: str) -> str:
+    """The code with everything a re-typing can change taken out.
+
+    Whitespace, quote style and line breaks differ between two readings of the
+    same line; the letters and digits do not. This is what "is this example
+    already in the answer?" is asked against.
+    """
+    return re.sub(r"\W+", "", str(code or "")).lower()
+
+
+def _longest_literal(code: str) -> str:
+    """The longest quoted string in a block, which is usually its subject."""
+    found = re.findall(r"[\"']([^\"'\n]{3,80})[\"']", str(code or ""))
+    return max(found, key=len) if found else ""
+
+
+def _clean_example_rows(rows: list, limit: int = 10) -> list:
+    """The examples worth showing, once each.
+
+    A frame caught while the lecturer is still typing is not an example: the same
+    program appears at 4:45 with two lines and at 5:00 with three, and the list
+    then tells the reader the video contains two programs. Three rules keep the
+    list honest:
+    - a block whose quotes or parentheses do not close is a frame cut in half;
+    - a block that is a fragment of another reading (its letters are inside the
+      other's, or its text is the beginning of the other's) is that other one;
+    - the same program at two moments is one example, whatever order its lines
+      were typed in.
+    Two examples that share a slide and therefore a second are two examples, and
+    both stay: the equivalent-quotes pair and the three-print flow are different
+    lessons about the same slide.
+    """
+    complete = []
+    for row in rows or []:
+        code = str(row.get("code") or "").strip()
+        if len(code) < 6 or not _balanced_code(code):
+            continue
+        complete.append(dict(row, code=code, letters=_code_letters(code)))
+    if not complete:
+        return []
+
+    def is_fragment(row: dict) -> bool:
+        for other in complete:
+            if other is row or not row["letters"]:
+                continue
+            if row["letters"] in other["letters"]:
+                return True
+            mine, theirs = _longest_literal(row["code"]), _longest_literal(other["code"])
+            # One frame caught "Hel" before the rest of the message was typed.
+            if mine and theirs and mine != theirs and theirs.startswith(mine):
+                return True
+        return False
+
+    survivors = [row for row in complete if not is_fragment(row)]
+
     seen = set()
-    for item in items:
-        key = (str(item.get("t") or ""), str(item.get("code") or "")[:80])
+    unique = []
+    for row in survivors:
+        lines = sorted(
+            _code_letters(line) for line in row["code"].splitlines() if line.strip()
+        )
+        key = "|".join(lines)
         if key in seen:
             continue
         seen.add(key)
-        unique.append(item)
-    items = unique
+        unique.append(row)
 
-    if material:
-        # The segments decide who is in the list; the model only labels them.
-        built = _examples_from_material(material, items)
-        if built:
-            items = built
+    unique.sort(key=lambda item: _stamp_seconds(item.get("t")))
+    return unique[:limit]
 
-    # Every block goes, even the ones that did not parse, and an unterminated one
-    # at the end of the reply goes with them.
+
+def _example_row_text(index: int, row: dict) -> str:
+    """One example, as the reader sees it."""
+    title = " ".join(str(row.get("title") or "").split())
+    detail = " ".join(str(row.get("detail") or "").split())
+    code = str(row.get("code") or "").strip()
+    stamp = str(row.get("t") or "").strip()
+    heading = f"**{index}.** "
+    if stamp:
+        heading += f"`{stamp}` — "
+    heading += f"**{title or 'Παράδειγμα'}**"
+    text = heading
+    if detail:
+        text += f"\n{detail}"
+    if code:
+        text += "\n\n```\n" + code + "\n```"
+    return text
+
+
+def _place_examples(answer: str, rows: list, language: str = "Greek") -> str:
+    """Keep each example where the prose put it, and add only what is missing.
+
+    The summary is asked to carry every example inside the section that explains
+    it, which is where a reader looks for it: the print example under the
+    paragraph about print, not in a list after everything else. An example the
+    model dropped is appended at the end, because a missing example is worse than
+    a misplaced one, and every json block is removed whether it parsed or not --
+    a reader must never see the raw array.
+    """
+    text = str(answer or "")
     prose = _EXAMPLES_BLOCK_RE.sub("", text)
     unterminated = prose.find("```json")
     if unterminated != -1:
         prose = prose[:unterminated]
     prose = prose.rstrip()
 
-    if not items:
-        return prose
-
-    rows = []
-    for index, item in enumerate(items, start=1):
-        title = " ".join(str(item.get("title") or "").split())
-        detail = " ".join(str(item.get("detail") or "").split())
-        code = str(item.get("code") or "").strip()
-        stamp = str(item.get("t") or "").strip()
-        if not title and not code:
-            continue
-        heading = f"**{index}.** "
-        if stamp:
-            heading += f"`{stamp}` — "
-        heading += f"**{title or 'Παράδειγμα'}**"
-        row = heading
-        if detail:
-            row += f"\n{detail}"
-        if code:
-            row += "\n\n```\n" + code + "\n```"
-        rows.append(row)
-
     if not rows:
         return prose
 
+    letters = _code_letters(prose)
+    missing = [row for row in rows if _code_letters(row.get("code")) not in letters]
+    if not missing:
+        return prose
+
     heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
-    return f"{prose}\n\n## {heading}\n\n" + "\n\n".join(rows) + "\n"
+    rendered = "\n\n".join(
+        _example_row_text(index, row) for index, row in enumerate(missing, start=1)
+    )
+    print(f"[Summary] {len(missing)} example(s) the prose did not carry, appended")
+    return f"{prose}\n\n## {heading}\n\n{rendered}\n"
 
 
 def _append_on_screen_examples(candidates, segments, limit=8):
@@ -4216,15 +4271,20 @@ def _ask_impl(req: Question):
                 material + rest,
                 key=lambda p: (p.payload.get("start") or 0, p.payload.get("end") or 0),
             )
+            # The examples the screen really showed, cleaned of half-typed frames
+            # and duplicates, are handed to the model as fixed data: it decides
+            # which section each one belongs to, not which ones exist.
+            summary_examples = _clean_example_rows(_examples_from_material(material))
             print(
                 f"[Summary] {len(material)} example/screen segments kept, "
-                f"{len(all_segments)} total"
+                f"{len(all_segments)} total, {len(summary_examples)} examples"
             )
 
             text_results = all_segments
             sorted_results = all_segments
             context_candidates = all_segments
         else:
+            summary_examples = []
             query_embedding = embed_query(question)
             all_points = []
             text_results = search_text(query_embedding, limit=12, video_id=current_video_id)
@@ -4433,15 +4493,17 @@ def _ask_impl(req: Question):
                 answer_language=answer_language,
                 summary_mode=summary_mode,
                 transcript_available=transcript_available,
+                examples=summary_examples,
             )
         except Exception as e:
             print(f"LLM error: {e}")
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
 
         if summary_mode:
-            # One list, in one order, every time: the model returns the examples
-            # as data and this writes the list.
-            answer = _render_examples(answer, answer_language, material)
+            # The examples belong in the section that explains them, and the
+            # model is the one that knows which section that is. What it left out
+            # is added at the end rather than lost.
+            answer = _place_examples(answer, summary_examples, answer_language)
 
         # The LLM writes inline `mm:ss` markers (in backticks) citing the
         # excerpts it was given. It paraphrases those "[mm:ss-mm:ss]" tags and
