@@ -728,12 +728,52 @@ def _start_screen_pass(video_id: str, file_key: str, segments: list) -> None:
         return
 
     def run():
+        # A summary asked for while the screen is still being read would describe
+        # a video whose slides are not in the index yet, and would arrive without
+        # the examples the lecturer shows. The flag lets the answer wait instead.
+        video_registry.note(video_id, screen_state="running", screen_started=time.time())
         try:
             work()
         except Exception as screen_error:  # noqa: BLE001 - never fail an upload for this
             print(f"[Screen] skipped for {video_id}: {screen_error}")
+        finally:
+            video_registry.note(video_id, screen_state="done", screen_finished=time.time())
 
     threading.Thread(target=run, name=f"screen-{video_id}", daemon=True).start()
+
+
+def _screen_still_running(video_id: str) -> bool:
+    record = video_registry.get(video_id) or {}
+    if str(record.get("screen_state") or "") != "running":
+        return False
+    started = record.get("screen_started")
+    if isinstance(started, (int, float)) and time.time() - started > 900:
+        # A worker that died mid-pass must not make every later question wait.
+        video_registry.note(video_id, screen_state="stale")
+        return False
+    return True
+
+
+def _wait_for_screen(video_id: str, timeout: float = 90.0) -> float:
+    """Block until the screen pass for this video has finished, or give up.
+
+    A six-minute lecture reads its screen in about fifteen seconds, so a reader
+    who presses Summarize immediately after the upload usually waits a moment
+    rather than the whole budget. The wait is bounded and silent: a screen pass
+    that failed, or a video indexed before this flag existed, answers from the
+    transcript as before.
+    """
+    if not video_id or not _screen_still_running(video_id):
+        return 0.0
+    started = time.time()
+    while time.time() - started < timeout:
+        time.sleep(1.0)
+        if not _screen_still_running(video_id):
+            waited = time.time() - started
+            print(f"[Screen] waited {waited:.0f}s for the screen pass of {video_id}")
+            return waited
+    print(f"[Screen] gave up waiting after {timeout:.0f}s for {video_id}")
+    return time.time() - started
 
 
 def _index_screen_log(video_id: str, file_key: str, duration: float = 0.0) -> int:
@@ -1159,16 +1199,31 @@ def _example_block_text(row: dict) -> str:
 _MARKER_RE = re.compile(r"\[\[\s*example\s*[:\-]?\s*(\d+)\s*\]\]", re.IGNORECASE)
 
 
-def _sections(prose: str) -> list[tuple[int, int, str]]:
-    """(first block, last block, text) for every `###` section of the prose."""
+_HEADING_TIME_RE = re.compile(r"^\s*#{1,6}\s*`?(\d{1,2}):([0-5]\d)")
+
+
+def _sections(prose: str) -> list[dict]:
+    """Every `###` section: which blocks it spans, its text, and its moment.
+
+    A summary of a recording is a walk through it, so its headings carry the
+    second they begin at. That second is what decides where an example goes: the
+    code belongs in the stretch it appeared in, not in the paragraph that happens
+    to use the same words.
+    """
     blocks = prose.split("\n\n")
     starts = [index for index, block in enumerate(blocks) if block.lstrip().startswith("#")]
     if not starts:
-        return [(0, len(blocks) - 1, prose)] if blocks else []
+        return [{"start": 0, "end": len(blocks) - 1, "text": prose, "seconds": None}]
+
     sections = []
     for position, start in enumerate(starts):
         end = starts[position + 1] - 1 if position + 1 < len(starts) else len(blocks) - 1
-        sections.append((start, end, "\n\n".join(blocks[start : end + 1])))
+        found = _HEADING_TIME_RE.match(blocks[start])
+        seconds = int(found.group(1)) * 60 + int(found.group(2)) if found else None
+        sections.append(
+            {"start": start, "end": end, "text": "\n\n".join(blocks[start : end + 1]),
+             "seconds": seconds}
+        )
     return sections
 
 
@@ -1182,7 +1237,7 @@ def _best_section(sections: list, row: dict):
     ]
     best, best_score = None, 0
     for section in sections:
-        text = section[2].lower()
+        text = section["text"].lower()
         score = 0
         if literal and literal.lower() in text:
             score += 10
@@ -1192,15 +1247,30 @@ def _best_section(sections: list, row: dict):
     return best if best_score > 0 else None
 
 
-def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
-    """Put every example, as a code block, in the section that explains it.
+def _section_for_moment(sections: list, seconds: float | None):
+    """The stretch of the walk that covers this second."""
+    if seconds is None:
+        return None
+    timed = [section for section in sections if section["seconds"] is not None]
+    if not timed:
+        return None
+    covering = [section for section in timed if section["seconds"] <= seconds]
+    if covering:
+        return covering[-1]
+    # Before the first timestamped heading: it belongs to the opening.
+    return timed[0] if seconds <= timed[0]["seconds"] else None
 
-    The model is asked for the section and for a marker (`[[example:3]]`) instead
-    of the code: it decides placement, which it is good at, and this decides
-    content, which it is not -- a retyped line differs from the line on screen.
-    An example whose marker never arrived is put in the section that talks about
-    it, matched on the words of its own code, and only a section that matches
-    nothing leaves it at the end of the answer.
+
+def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
+    """Put every example, as a code block, at its moment in the walk-through.
+
+    The model writes the summary and a marker (`[[example:3]]`) where the example
+    belongs; it never writes the code, because a retyped line stops being the line
+    on screen. A marker that never arrives is not a lost example: the block goes
+    into the section whose moment covers the example's own second, which is where
+    the reader is already walking. Only a summary with no timestamps at all falls
+    back to matching words, and only a section that matches nothing leaves the
+    block for the end.
     """
     text = _EXAMPLES_BLOCK_RE.sub("", str(answer or ""))
     unterminated = text.find("```json")
@@ -1211,7 +1281,15 @@ def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
     if not rows:
         return _MARKER_RE.sub("", text)
 
+    # Every fenced block the model wrote goes. It was told not to write code, and
+    # the code it writes is its own reconstruction: print("Hello World") where the
+    # screen had print("Hello World!"), "How are you" where the lecturer typed
+    # "how are you". A block in this answer must be the one the record holds.
+    text = re.sub(r"```[^\n`]*\n.*?```", "", text, flags=re.S)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+
     placed = 0
+    used = set()
 
     def _replace(match):
         nonlocal placed
@@ -1221,39 +1299,36 @@ def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
             return ""
         if index < 0 or index >= len(rows):
             return ""
-        row = rows[index]
-        # The model sometimes writes the code anyway; adding it twice reads as
-        # two examples.
-        if _code_letters(row.get("code")) in _code_letters(text):
+        if index in used:
             return ""
+        used.add(index)
         placed += 1
         # A marker sits on its own line; the block needs a paragraph break on
         # both sides or markdown glues the caption to the sentence above it.
-        return "\n\n" + _example_block_text(row) + "\n\n"
+        return "\n\n" + _example_block_text(rows[index]) + "\n\n"
 
     text = _MARKER_RE.sub(_replace, text)
     text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
 
-    # Whatever has no marker and no block yet is looked for by its own words.
-    present = _code_letters(text)
-    leftover = [
-        row for row in rows if _code_letters(row.get("code")) not in present
-    ]
+    leftover = [row for index, row in enumerate(rows) if index not in used]
     if leftover:
         blocks = text.split("\n\n")
         sections = _sections(text)
         additions = {}
         still_missing = []
         for row in leftover:
-            section = _best_section(sections, row)
+            seconds = _stamp_seconds(row.get("t"))
+            if seconds >= 10**6:
+                seconds = None
+            section = _section_for_moment(sections, seconds) or _best_section(sections, row)
             if section is None:
                 still_missing.append(row)
                 continue
-            additions.setdefault((section[0], section[1]), []).append(row)
+            additions.setdefault((section["start"], section["end"]), []).append(row)
         # Bottom-up, so the indexes of the sections above stay valid, and in
         # chronological order inside a section: the reader meets the examples in
         # the order the video showed them.
-        for (start, end), group in sorted(
+        for (_start, end), group in sorted(
             additions.items(), key=lambda item: item[0][1], reverse=True
         ):
             group.sort(key=lambda item: _stamp_seconds(item.get("t")))
@@ -1266,8 +1341,8 @@ def _insert_examples(answer: str, rows: list, language: str = "Greek") -> str:
         heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
         rendered = "\n\n".join(_example_block_text(row) for row in leftover)
         text = f"{text}\n\n## {heading}\n\n{rendered}"
-        print(f"[Summary] {len(leftover)} example(s) with no section of their own, appended")
-    print(f"[Summary] {placed} example block(s) placed in the prose")
+        print(f"[Summary] {len(leftover)} example(s) with no moment of their own, appended")
+    print(f"[Summary] {placed} example block(s) placed in the walk-through")
     return text + "\n"
 
 
@@ -4308,6 +4383,13 @@ def _ask_impl(req: Question):
         current_video_id = requested_video_id
 
         _ensure_text_artifacts(current_video_id)
+
+        # The screen is read on a thread after the upload is handed over, so a
+        # question asked in the first seconds of a fresh video used to be answered
+        # from the transcript alone: no slides, no code, and a summary without the
+        # examples the lecturer showed. Waiting for that thread turns a poor
+        # answer into a slightly later one.
+        _wait_for_screen(current_video_id)
 
         summary_mode = (
             _is_summary_request(question)
