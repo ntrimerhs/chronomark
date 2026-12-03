@@ -123,6 +123,41 @@ body: MEDIA_TRANSFORMATION_ERROR 9401: Input media must be less than 10m
   (`message = "Hello World"`, `number = 5`, `number1 = 1.05 …`, `is_pretty = False`, …)
 - η ίδια ροή μέσω του public API δούλεψε: `/api/download-youtube/` → status → `/api/ask`
 
+Το prompt των frames (η επιστροφή στα τοπικά)
+-------------------------------------------
+Ο αναγνώστης των frames είχε γίνει «περιέγραψε τι δείχνει» + Document AI για τα λόγια.
+Το τοπικό pipeline ζητούσε **ένα** πράγμα και αυτό δουλεύει καλύτερα: το κείμενο όπως
+είναι. Το `FRAME_PROMPT` στο `gemini_video.py` είναι πλέον **αυτούσιο** εκείνο το prompt:
+
+```
+Read the text in this image.
+
+Output ONLY that text, exactly as it appears, preserving line breaks and
+indentation. Include code verbatim with its punctuation.
+
+Do not describe the image. Do not explain what you are doing. Do not add
+commentary, notes, translations or quotation marks. If there is no text,
+output nothing at all.
+```
+
+- `gemini_video.read_text()`: temperature 0, `maxOutputTokens` 2000 (χωρεί τέσσερα
+  παραδείγματα σε μια διαφάνεια), `thinkingBudget` 0· οι αλλαγές γραμμών μένουν
+  (`frame_index._tidy_text`). Το `describe()` καταργήθηκε μαζί με το `__LANGUAGE__`.
+- `read_frames()`: ένα πέρασμα πλέον (Gemini), **Document AI μόνο όταν γυρίσει κενό**.
+  Το segment είναι `[mm:ss] Οθόνη:` και από κάτω οι χαρακτήρες, χωρίς γραμμή `Shown:`.
+- Τα παλιά segments με `Shown:` και τα `[on screen]` διαβάζονται ακόμα
+  (`screen_material_in`), οπότε δεν σπάει τίποτα σε παλιά βίντεο.
+- `_clean_example_rows`: ένα block είναι «fragment» άλλου **μόνο** αν είναι από το ίδιο
+  διάστημα οθόνης (`FRAME_FRAGMENT_WINDOW_SEC`, 120s). Πριν, το `message = "Hello
+  World"` του 0:30 έπεφτε επειδή το πρόγραμμα του 7:30 το περιείχε, και η σύνοψη έχανε
+  το πρώτο παράδειγμα. Προστέθηκε και κανόνας «μισογραμμένου ονόματος»
+  (`my_ = "Hello World"` είναι πρόθεμα του ολοκληρωμένου).
+
+Μετρήσεις στο 13λεπτο (54 frames): **85s** για reading, 63k tokens in / 22k out, 22
+segments. Ποιότητα: `number = 5` σε **μία** γραμμή (ο Document AI το έσπαγε σε
+`number` / `= 5`), και τα τέσσερα παραδείγματα της διαφάνειας αυτούσια. Η σύνοψη:
+8 blocks, 6 ενότητες, 14.2s.
+
 Μετρήσεις (να τις ξαναχρησιμοποιήσεις)
 --------------------------------------
 - 6λεπτο Python μάθημα (9.4 MB): ανέβασμα+ingest **24s** (ίδιο με πριν, 20s· το ASR κυριαρχεί).
