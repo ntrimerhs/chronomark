@@ -666,15 +666,26 @@ def _video_file_key(video_id: str) -> str | None:
 
 
 def _index_frames(video_id: str, file_key: str, duration: float, language: str = "Greek") -> int:
-    """Index what the screen shows, one edge picture at a time, read twice.
+    """Index what the screen shows, one picture at a time, read twice.
 
-    Cloudflare hands back the JPEG for any second of the recording, so nothing
-    is decoded here. Each frame is then read by two services: Gemini says what
-    the screen is, Document AI says what it says. The lines join the transcript
-    in the same text index, each carrying the moment it was on screen, so an
-    answer can show the reader the code verbatim instead of paraphrasing it.
+    The frames come from the edge for a short recording: Cloudflare hands back
+    the JPEG for any second, so nothing is decoded here. Past ten minutes the
+    edge refuses ("Input media must be less than 10m"), which is shorter than one
+    lecture, so the frames are cut here with ffmpeg instead. Either way each frame
+    is then read by two services: Gemini says what the screen is, Document AI says
+    what it says. The lines join the transcript in the same text index, each
+    carrying the moment it was on screen, so an answer can show the reader the
+    code verbatim instead of paraphrasing it.
     """
-    frames = frame_index.sample(file_key, duration)
+    frames = []
+    if frame_index.configured() and duration and duration <= frame_index.EDGE_MAX_SECONDS:
+        frames = frame_index.sample(file_key, duration)
+        if not frames:
+            print(
+                f"[Frames] the edge returned nothing for {video_id} "
+                f"({duration:.0f}s), cutting here"
+            )
+    frames = frames or frame_index.sample_local(file_key, duration, FRAMES_DIR / video_id)
     if not frames:
         return 0
 
@@ -721,7 +732,7 @@ def _start_screen_pass(video_id: str, file_key: str, segments: list) -> None:
     if spoken.strip():
         language = _detect_transcript_language(spoken)
 
-    if frame_index.configured():
+    if frame_index.configured() or frame_index.local_ready():
         work = lambda: _index_frames(video_id, file_key, duration, language)  # noqa: E731
     elif gemini_video.configured():
         work = lambda: _index_screen_log(video_id, file_key, duration)  # noqa: E731
@@ -755,14 +766,17 @@ def _screen_still_running(video_id: str) -> bool:
     return True
 
 
-def _wait_for_screen(video_id: str, timeout: float = 90.0) -> float:
+def _wait_for_screen(video_id: str, timeout: float = 180.0) -> float:
     """Block until the screen pass for this video has finished, or give up.
 
     A six-minute lecture reads its screen in about fifteen seconds, so a reader
     who presses Summarize immediately after the upload usually waits a moment
-    rather than the whole budget. The wait is bounded and silent: a screen pass
-    that failed, or a video indexed before this flag existed, answers from the
-    transcript as before.
+    rather than the whole budget. A lecture past ten minutes is cut here instead
+    of at the edge, which is a minute or two of ffmpeg and model calls: the
+    budget covers it, because the alternative is a summary of the talk with none
+    of the code the talk was about. The wait is bounded and silent either way: a
+    screen pass that failed, or a video indexed before this flag existed, answers
+    from the transcript as before.
     """
     if not video_id or not _screen_still_running(video_id):
         return 0.0
@@ -995,6 +1009,72 @@ def _code_blocks(text: str) -> list[str]:
     return out
 
 
+_ASSIGNMENT_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+)$")
+
+
+def _collapse_wrapped_equals(text: str) -> str:
+    """`number` / `=` / `5` is one assignment read off three lines.
+
+    A slide that draws the variable in a box of its own puts the equals sign and
+    the value on their own baselines, and the OCR keeps those breaks. For finding
+    the assignment, the three lines are one.
+    """
+    text = re.sub(r"\n[ \t]*(?==)", " ", str(text or ""))
+    return re.sub(r"=[ \t]*\n[ \t]*", "= ", text)
+
+
+_VALUE_LINE_RE = re.compile(r"^[ \t]*=[ \t]*(\S.*)$")
+
+
+def _assignment_for(name: str, text: str) -> str:
+    """The `name = value` line a slide carried, however the reading split it.
+
+    Three shapes turn up: one line, the name and the value on two lines, and a
+    boxed variable where the value is read above the name it belongs to. The
+    first two are fixed by joining the break; the third is found by looking for
+    the name beside a line that is only a value.
+    """
+    raw = [line.strip() for line in str(text or "").splitlines()]
+    for line in raw:
+        found = _ASSIGNMENT_RE.match(line)
+        if found and found.group(1) == name:
+            return line
+
+    for index, line in enumerate(raw):
+        value = _VALUE_LINE_RE.match(line)
+        if not value:
+            continue
+        around = raw[index + 1 : index + 2] + list(reversed(raw[max(0, index - 2) : index]))
+        if name in around:
+            return f"{name} = {value.group(1).strip()}"
+
+    for line in (part.strip() for part in _collapse_wrapped_equals(text).splitlines()):
+        found = _ASSIGNMENT_RE.match(line)
+        if found and found.group(1) == name:
+            return line
+    return ""
+
+
+def _with_assignment(code: str, text: str) -> str:
+    """`print(number)` on its own is the second half of the example, not the example.
+
+    A slide sets a value and then prints it, and the two lines are read as two
+    snippets because the editor's own chrome sits between them in the OCR text.
+    A reader handed only the print sees the line that fails, not the programme
+    that worked, so the assignment the same screen carried is put back in front.
+    """
+    lines = [line.strip() for line in str(code or "").splitlines() if line.strip()]
+    if len(lines) != 1:
+        return code
+    call = re.match(r"print\(\s*([A-Za-z_]\w*)\s*\)$", lines[0])
+    if not call:
+        return code
+    assignment = _assignment_for(call.group(1), text)
+    if not assignment or assignment == lines[0]:
+        return code
+    return f"{assignment}\n{lines[0]}"
+
+
 _LEAD_LABEL_RE = re.compile(
     r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b(?:\s*/\s*on screen)?\s*:?)",
     re.IGNORECASE,
@@ -1081,6 +1161,7 @@ def _examples_from_material(material: list, limit: int = 12) -> list:
             else ""
         )
         for code in _code_blocks(payload.get("text") or ""):
+            code = _with_assignment(code, payload.get("text") or "")
             key = code.replace(" ", "").lower()
             if key in codes:
                 continue
@@ -1365,6 +1446,37 @@ def _from_the_record(block_code: str, source_letters: str) -> bool:
     return looks_like_code * 2 >= len(lines)
 
 
+_ADJACENT_FENCES_RE = re.compile(
+    r"```([^\n`]*)\n(.*?)\n```[ \t]*\n{1,2}```([^\n`]*)\n(.*?)\n```", re.S
+)
+
+
+def _merge_adjacent_blocks(text: str) -> str:
+    """Two fences with nothing between them are one snippet cut in two.
+
+    A screen that holds two snippets is read as two examples, and the summary
+    then writes two markers on consecutive lines: the reader meets two boxes with
+    no sentence between them, which looks like a mistake even when both are exact.
+    Joining them says the same thing the way the editor on screen said it.
+    """
+    def join(match):
+        first_language, first_code, second_language, second_code = match.groups()
+        language = first_language or second_language
+        lines = []
+        for line in (
+            first_code.rstrip("\n").splitlines() + second_code.rstrip("\n").splitlines()
+        ):
+            if not lines or lines[-1] != line:
+                lines.append(line)
+        return f"```{language}\n" + "\n".join(lines) + "\n```"
+
+    previous = None
+    while previous != text:
+        previous = text
+        text = _ADJACENT_FENCES_RE.sub(join, text)
+    return text
+
+
 def _insert_examples(
     answer: str, rows: list, language: str = "Greek", source_text: str = ""
 ) -> str:
@@ -1467,6 +1579,7 @@ def _insert_examples(
         rendered = "\n\n".join(_example_block_text(row) for row in leftover)
         text = f"{text}\n\n{rendered}"
         print(f"[Summary] {len(leftover)} example(s) with no moment of their own, appended")
+    text = _merge_adjacent_blocks(text)
     print(f"[Summary] {placed} example block(s) placed in the walk-through")
     return text + "\n"
 
