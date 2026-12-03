@@ -435,8 +435,8 @@ def _mmss(seconds) -> str:
 
 # Two shapes of screen segment live in the index. The old local pass wrote
 # "[on screen] ..." with no time on purpose; the frame pass writes
-# "[0:15] Οθόνη: ..." followed by the line "Shown:" with the OCR text. Anything
-# that asks "is this a screen segment?" has to know both, or half the library
+# "[0:15] Οθόνη:" followed by the words that were on the screen. Anything that
+# asks "is this a screen segment?" has to know both, or half the library
 # silently loses its on-screen material.
 _SCREEN_LABEL_RE = re.compile(
     r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b)", re.IGNORECASE
@@ -665,17 +665,18 @@ def _video_file_key(video_id: str) -> str | None:
     return values[0] if values else None
 
 
-def _index_frames(video_id: str, file_key: str, duration: float, language: str = "Greek") -> int:
-    """Index what the screen shows, one picture at a time, read twice.
+def _index_frames(video_id: str, file_key: str, duration: float) -> int:
+    """Index what was written on the screen, one picture at a time.
 
     The frames come from the edge for a short recording: Cloudflare hands back
     the JPEG for any second, so nothing is decoded here. Past ten minutes the
     edge refuses ("Input media must be less than 10m"), which is shorter than one
-    lecture, so the frames are cut here with ffmpeg instead. Either way each frame
-    is then read by two services: Gemini says what the screen is, Document AI says
-    what it says. The lines join the transcript in the same text index, each
-    carrying the moment it was on screen, so an answer can show the reader the
-    code verbatim instead of paraphrasing it.
+    lecture, so the frames are cut here with ffmpeg instead. Each frame is then
+    read for its characters only, by the vision model, with Document AI as the
+    second reader when the model returns nothing: the same words the local
+    ffmpeg pass indexed. The segments join the transcript in the same text index,
+    each carrying the moment it was on screen, so an answer can show the reader
+    the code verbatim instead of paraphrasing it.
     """
     frames = []
     if frame_index.configured() and duration and duration <= frame_index.EDGE_MAX_SECONDS:
@@ -689,7 +690,7 @@ def _index_frames(video_id: str, file_key: str, duration: float, language: str =
     if not frames:
         return 0
 
-    segments = gemini_video.screen_segments_from_frames(frames, duration, language)
+    segments = gemini_video.screen_segments_from_frames(frames, duration)
     if not segments:
         return 0
 
@@ -723,17 +724,8 @@ def _start_screen_pass(video_id: str, file_key: str, segments: list) -> None:
             duration = float(end)
             break
 
-    # The description is written in the language of the lecture, and the
-    # transcript is the only thing here that knows what that is.
-    language = "Greek"
-    spoken = " ".join(
-        (segment.get("text") or "") for segment in (segments or [])[:40] if isinstance(segment, dict)
-    )
-    if spoken.strip():
-        language = _detect_transcript_language(spoken)
-
     if frame_index.configured() or frame_index.local_ready():
-        work = lambda: _index_frames(video_id, file_key, duration, language)  # noqa: E731
+        work = lambda: _index_frames(video_id, file_key, duration)  # noqa: E731
     elif gemini_video.configured():
         work = lambda: _index_screen_log(video_id, file_key, duration)  # noqa: E731
     else:
@@ -1213,6 +1205,16 @@ def _longest_literal(code: str) -> str:
     return max(found, key=len) if found else ""
 
 
+# How close two readings have to be to be the same screen, seen twice. A slide
+# stays up for minutes; a program typed two minutes later is a different example.
+FRAGMENT_WINDOW_SEC = int(os.getenv("FRAME_FRAGMENT_WINDOW_SEC", "120") or "120")
+
+
+def _flat_code(code: str) -> str:
+    """The code with the whitespace taken out, for prefix comparison."""
+    return re.sub(r"\s+", "", str(code or "")).lower()
+
+
 def _clean_example_rows(rows: list, limit: int = 10) -> list:
     """The examples worth showing, once each.
 
@@ -1221,8 +1223,11 @@ def _clean_example_rows(rows: list, limit: int = 10) -> list:
     then tells the reader the video contains two programs. Three rules keep the
     list honest:
     - a block whose quotes or parentheses do not close is a frame cut in half;
-    - a block that is a fragment of another reading (its letters are inside the
-      other's, or its text is the beginning of the other's) is that other one;
+    - a block that is a fragment of a reading from the same stretch of screen
+      (its letters are inside the other's, or its text is the beginning of the
+      other's) is that other one. Two minutes apart is not the same stretch: the
+      lecturer has scrolled or typed more by then, and the earlier frame is what
+      the reader was looking at at that moment;
     - the same program at two moments is one example, whatever order its lines
       were typed in.
     Two examples that share a slide and therefore a second are two examples, and
@@ -1239,10 +1244,20 @@ def _clean_example_rows(rows: list, limit: int = 10) -> list:
         return []
 
     def is_fragment(row: dict) -> bool:
+        moment = _stamp_seconds(row.get("t"))
         for other in complete:
             if other is row or not row["letters"]:
                 continue
+            # Only a reading from the same stretch of screen can be a re-read of
+            # this one. A program at 0:30 and a longer one at 7:30 are two
+            # examples the lecture showed, not one read twice.
+            if abs(_stamp_seconds(other.get("t")) - moment) > FRAGMENT_WINDOW_SEC:
+                continue
             if row["letters"] in other["letters"]:
+                return True
+            # A name caught half typed: `my_ = "Hello World"` is the beginning of
+            # `my_message = "Hello World"`, and only the second one ran.
+            if _flat_code(other["code"]).startswith(_flat_code(row["code"])):
                 return True
             mine, theirs = _longest_literal(row["code"]), _longest_literal(other["code"])
             # One frame caught "Hel" before the rest of the message was typed.

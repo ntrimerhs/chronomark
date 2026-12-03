@@ -332,7 +332,7 @@ def _tidy_text(text: str) -> str:
 
 
 # A frame caught mid-transition, or a screenshot of a mostly empty editor, comes
-# back as one or two stray characters: "0", "D", "1000". Indexed as "Shown: 0"
+# back as one or two stray characters: "0", "D", "1000". Indexed as a slide line
 # that is worse than no OCR at all, because it reads as a fact about the screen.
 OCR_MIN_CHARS = int(os.getenv("FRAME_OCR_MIN_CHARS", "8") or "8")
 
@@ -345,9 +345,9 @@ def _useful(text: str) -> bool:
 def read(file_key: str, frames: list[tuple[float, bytes]]) -> list[tuple[float, str]]:
     """What each frame says, read by OCR only, one frame per call.
 
-    Kept for the case where the description model is unavailable: the words on
-    the slide are still the thing a citation needs. The hybrid path in
-    gemini_video.read_frames adds the description in front of them.
+    Kept for the case where the vision model is unavailable: the words on the
+    slide are still the thing a citation needs. gemini_video.read_frames asks
+    the model for the same characters first, and falls back to this.
     """
     if not frames:
         return []

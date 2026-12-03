@@ -301,12 +301,12 @@ def _mmss(seconds: float) -> str:
 # ---------------------------------------------------------------------------
 
 FRAME_PROMPT = (
-    "This is one still from a recorded lecture. In one or two sentences, say what "
-    "the screen shows and what the reader is meant to take from it: whether it is a "
-    "slide, an editor, a terminal, a diagram, a table or a browser window, which "
-    "subject it covers, and anything that changed since the previous screen. Do not "
-    "transcribe the text on it: the words are read separately and repeating them "
-    "here only doubles the index. Write it in __LANGUAGE__."
+    "Read the text in this image.\n\n"
+    "Output ONLY that text, exactly as it appears, preserving line breaks and "
+    "indentation. Include code verbatim with its punctuation.\n\n"
+    "Do not describe the image. Do not explain what you are doing. Do not add "
+    "commentary, notes, translations or quotation marks. If there is no text, "
+    "output nothing at all."
 )
 FRAME_WORKERS = int(os.getenv("FRAME_READ_WORKERS", "6") or "6")
 # How long a screen is assumed to have stayed up when nothing follows it: the
@@ -318,8 +318,18 @@ FRAME_SPAN = int(os.getenv("FRAME_SEGMENT_SPAN", "45") or "45")
 FRAME_USAGE = {"images": 0, "prompt_tokens": 0, "output_tokens": 0}
 
 
-def describe(image_bytes: bytes, language: str = "Greek") -> str:
-    """What this still shows, in one or two sentences, from Gemini."""
+def read_text(image_bytes: bytes) -> str:
+    """Every character visible in the frame, read by the vision model, or "".
+
+    The words are what an answer needs: speech never contains on-screen code (a
+    lecturer says "print of message", not `print(message)`), so a frame that is
+    described instead of transcribed leaves the example to be invented. Line
+    breaks and indentation are kept, because a line break in a Python example is
+    a statement and its indentation is the block.
+
+    The same prompt the local ffmpeg pass used, on the same pictures, which is
+    why its answers and this one look alike.
+    """
     if not _key() or not image_bytes:
         return ""
 
@@ -333,15 +343,15 @@ def describe(image_bytes: bytes, language: str = "Greek") -> str:
                             "data": base64.b64encode(image_bytes).decode("ascii"),
                         }
                     },
-                    {"text": FRAME_PROMPT.replace("__LANGUAGE__", language or "Greek")},
+                    {"text": FRAME_PROMPT},
                 ]
             }
         ],
         # Thinking on a still costs four seconds and four hundred tokens to
-        # arrive at the same sentence. A description is not a reasoning task.
+        # arrive at the same characters. Reading a screen is not a reasoning task.
         "generationConfig": {
-            "temperature": 0.1,
-            "maxOutputTokens": 400,
+            "temperature": 0,
+            "maxOutputTokens": 2000,
             "thinkingConfig": {"thinkingBudget": 0},
         },
     }
@@ -352,17 +362,17 @@ def describe(image_bytes: bytes, language: str = "Greek") -> str:
             json=body,
             timeout=120,
         )
-    except Exception as error:  # noqa: BLE001 - a frame without a description still has its text
-        print(f"[Frames] describe failed: {error}")
+    except Exception as error:  # noqa: BLE001 - a frame that fails still has its OCR
+        print(f"[Frames] read failed: {error}")
         return ""
 
     try:
         payload = response.json()
     except ValueError:
-        print(f"[Frames] describe returned no JSON: {response.text[:160]}")
+        print(f"[Frames] read returned no JSON: {response.text[:160]}")
         return ""
     if response.status_code != 200:
-        print(f"[Frames] describe HTTP {response.status_code}: {str(payload)[:160]}")
+        print(f"[Frames] read HTTP {response.status_code}: {str(payload)[:160]}")
         return ""
 
     usage = payload.get("usageMetadata") or {}
@@ -376,49 +386,49 @@ def describe(image_bytes: bytes, language: str = "Greek") -> str:
         text = payload["candidates"][0]["content"]["parts"][0]["text"]
     except (KeyError, IndexError, TypeError):
         return ""
-    return " ".join(str(text or "").split()).strip()
+    return frame_index._tidy_text(str(text or ""))
 
 
-def read_frames(frames, language: str = "Greek") -> list[dict]:
-    """Both reads for every frame: what it is, and what it says.
+def read_frames(frames) -> list[dict]:
+    """Every frame, as the text that was on it.
 
-    ``frames`` is [(seconds, JPEG bytes)] in chronological order. The two reads
-    run side by side across frames, not inside a frame, because Document AI
-    answers in a second and Gemini in four: six frames in flight keeps both
-    services busy and the whole pass shorter than a single video upload.
+    ``frames`` is [(seconds, JPEG bytes)] in chronological order. The vision
+    model reads the words; Document AI reads the same image when it returns
+    nothing, because a slide in a language or a font the model mangles is still
+    worth having. Both are verbatim readers, so the segment is the screen's own
+    text and nothing else, which is what the older local pass indexed.
     """
     if not frames:
         return []
 
     def one(item):
         moment, picture = item
-        return float(moment), describe(picture, language), frame_index.ocr(picture)
+        return float(moment), read_text(picture) or frame_index.ocr(picture)
 
     entries = []
     with ThreadPoolExecutor(max_workers=min(FRAME_WORKERS, len(frames))) as pool:
-        for moment, description, shown in pool.map(one, frames):
-            if not description and not shown:
+        for moment, body in pool.map(one, frames):
+            if not body.strip():
                 continue
-            line = f"[{_mmss(moment)}] Οθόνη: {description}".rstrip()
-            if shown:
-                line += f"\nShown: {shown}"
             entries.append(
-                {"seconds": moment, "description": description, "shown": shown, "text": line}
+                {
+                    "seconds": moment,
+                    "body": body,
+                    "text": f"[{_mmss(moment)}] Οθόνη:\n{body}",
+                }
             )
     entries.sort(key=lambda entry: entry["seconds"])
     return entries
 
 
 def _screen_key(entry: dict) -> str:
-    """Identity of a screen: its OCR text when there is one, else its description.
+    """Identity of a screen: the words on it, normalised.
 
-    The description is written fresh for every frame, so the same slide gets two
-    different sentences and the words on it come back identical. Hashing the
-    words is what makes the dedupe work; the description is the fallback for a
-    frame whose text could not be read at all.
+    Two frames of the same slide read back almost, not exactly, the same words,
+    so the key is the letters and digits only. A slide whose second reading is
+    identical keeps the first moment it appeared, which is the one to cite.
     """
-    raw = entry.get("shown") or entry.get("description") or ""
-    cleaned = re.sub(r"\s+", " ", str(raw).lower()).strip()
+    cleaned = re.sub(r"\s+", " ", str(entry.get("body") or "").lower()).strip()
     cleaned = re.sub(r"[^\w\u0370-\u03ff ]+", "", cleaned)
     return hashlib.sha1(cleaned.encode("utf-8")).hexdigest()
 
@@ -432,8 +442,7 @@ SCREEN_SIMILARITY = float(os.getenv("FRAME_SCREEN_SIMILARITY", "0.85") or "0.85"
 
 
 def _screen_text(entry: dict) -> str:
-    raw = entry.get("shown") or entry.get("description") or ""
-    return re.sub(r"\s+", " ", str(raw).lower()).strip()[:1500]
+    return re.sub(r"\s+", " ", str(entry.get("body") or "").lower()).strip()[:1500]
 
 
 def _same_screen(left: dict, right: dict) -> bool:
@@ -446,12 +455,10 @@ def _same_screen(left: dict, right: dict) -> bool:
     return difflib.SequenceMatcher(None, left["norm"], right["norm"]).ratio() >= SCREEN_SIMILARITY
 
 
-def screen_segments_from_frames(
-    frames, duration: float = 0.0, language: str = "Greek"
-) -> list[dict]:
+def screen_segments_from_frames(frames, duration: float = 0.0) -> list[dict]:
     """The whole screen pass: read the frames, fold the repeats, cut segments."""
     before = dict(FRAME_USAGE)
-    entries = read_frames(frames, language)
+    entries = read_frames(frames)
     if not entries:
         return []
 
@@ -485,7 +492,7 @@ def screen_segments_from_frames(
 
     print(
         f"[Frames] {len(segments)} distinct screens of {len(frames)} frames; "
-        f"{FRAME_USAGE['images'] - before['images']} described, "
+        f"{FRAME_USAGE['images'] - before['images']} frames read, "
         f"{FRAME_USAGE['prompt_tokens'] - before['prompt_tokens']} tokens in, "
         f"{FRAME_USAGE['output_tokens'] - before['output_tokens']} out"
     )

@@ -1322,10 +1322,11 @@ def digest_segment(text: str, label: str = ""):
 def screen_material_in(context: str) -> bool:
     """True when the context carries what the screen showed, not just speech.
 
-    A screen segment arrives as "[0:15] Οθόνη: <what it is>" followed by a
-    "Shown:" line with the text read off the slide. The older local pass wrote
-    "[on screen] ..." with no time. Either shape means the answer has screen
-    material to answer from, and the rules that go with it apply.
+    A screen segment arrives as "[0:15] Οθόνη:" followed by the words read off
+    the frame. Older segments of the same pass carried a description and a
+    separate "Shown:" line, and the local pass before that wrote "[on screen]"
+    with no time. Any of the three means the answer has screen material to answer
+    from, and the rules that go with it apply.
     """
     text = str(context or "")
     if "Shown:" in text:
@@ -1350,21 +1351,21 @@ def ask_llama(
         screen_instruction = (
             "\nWHAT THE SCREEN SHOWED (this video was read frame by frame):\n"
             "- The excerpts above start with what was on screen: a line "
-            "'[mm:ss] Οθόνη: <what the frame shows>' and, under it, 'Shown:' with "
-            "the exact text that was on the slide, in the editor or in the "
-            "terminal. That text is read from the pixels, so it is what the video "
-            "really showed.\n"
+            "'[mm:ss] Οθόνη:' and, under it, the exact text that was on the slide, "
+            "in the editor or in the terminal, read from the pixels. No one "
+            "described it and no one tidied it: it is what the video really "
+            "showed, in the language and the layout it appeared in.\n"
             "- When the question is about what the video shows, teaches, "
             "demonstrates or displays, say plainly what was on screen at that "
-            "point. Not what the speaker said about it: what the screen held. "
-            "Name the kind of window and the thing on it before explaining it.\n"
+            "point. Not what the speaker said about it: what the screen held, "
+            "quoting its text before explaining it.\n"
             "- Any code, command, prompt, formula or file name taken from a "
-            "screen excerpt is copied exactly as the 'Shown:' line has it, "
-            "character for character, inside a fenced code block with the right "
-            "language tag. Do not tidy it, do not correct it, do not complete a "
-            "line that is cut off at the bottom of the frame, and never write code "
-            "the screen did not show as if it did. If the screen text is partial, "
-            "show the part that is there and say that it is partial.\n"
+            "screen excerpt is copied exactly as that excerpt has it, character "
+            "for character, inside a fenced code block with the right language "
+            "tag. Do not tidy it, do not correct it, do not complete a line that is "
+            "cut off at the bottom of the frame, and never write code the screen "
+            "did not show as if it did. If the screen text is partial, show the "
+            "part that is there and say that it is partial.\n"
             "- Explain each example on the screen step by step: what it does, what "
             "happens at each line or each instruction, and what the result is, in "
             "the order the screen presents it. A reader who paused on that slide "
@@ -1467,11 +1468,12 @@ def ask_llama(
                 "- Excerpts labelled [mm:ss-mm:ss] are speech. Cite those for "
                 "when something is explained.\n"
                 "- Excerpts labelled [mm:ss] Οθόνη: (or the older [on screen]) "
-                "are what was visible ON SCREEN at that second, and the text under "
-                "their 'Shown:' line is what the slide really said. Use their "
-                "time when the paragraph is about what the video showed. Never "
-                "use them as the moment a topic was explained, and never attach "
-                "their time to a claim that came from the speech.\n"
+                "are what was visible ON SCREEN at that second, and the lines under "
+                "the label are the text the screen carried, character for "
+                "character. Use their time when the paragraph is about what the "
+                "video showed. Never use them as the moment a topic was explained, "
+                "and never attach their time to a claim that came from the "
+                "speech.\n"
                 "- Every paragraph that tells the user something about the video "
                 "ends with exactly one citation: the start time of the excerpt it "
                 "came from, written as inline code in mm:ss format, e.g. "
