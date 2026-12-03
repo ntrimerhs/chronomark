@@ -1188,13 +1188,15 @@ def _clean_example_rows(rows: list, limit: int = 10) -> list:
 
 
 def _example_block_text(row: dict) -> str:
-    """One example as it appears inside a section: the moment, the name, the code."""
-    title = " ".join(str(row.get("title") or "").split()) or "παράδειγμα"
+    """One example as it appears inside a section: the code, and nothing else.
+
+    No caption. The sentence above the block already tells the reader what they
+    are looking at, and a title row with the moment on it would repeat the
+    timestamp the paragraph ends with, in a second place.
+    """
     code = str(row.get("code") or "").strip()
-    stamp = str(row.get("t") or "").strip()
-    caption = f"**`{stamp}` · {title}**" if stamp else f"**{title}**"
     fence = "python" if re.search(r"^\s*(?:print\(|[A-Za-z_]\w*\s*=|for |if |def )", code) else ""
-    return f"{caption}\n\n```{fence}\n{code}\n```"
+    return f"```{fence}\n{code}\n```"
 
 
 _MARKER_RE = re.compile(r"\[\[\s*example\s*[:\-]?\s*(\d+)\s*\]\]", re.IGNORECASE)
@@ -1202,14 +1204,42 @@ _MARKER_RE = re.compile(r"\[\[\s*example\s*[:\-]?\s*(\d+)\s*\]\]", re.IGNORECASE
 
 _HEADING_TIME_RE = re.compile(r"^\s*#{1,6}\s*`?(\d{1,2}):([0-5]\d)")
 
+_CITATION_TIME_RE = re.compile(r"`?(\d{1,2}):([0-5]\d)(?::([0-5]\d))?`?")
+
+
+def _block_prose(block: str) -> str:
+    """The sentences of a block: no heading line, nothing inside a fence.
+
+    A time in a snippet is part of the snippet. A heading carries no time of its
+    own any more, and when it did it was the section's, not a citation.
+    """
+    body = "".join(re.split(r"```", str(block or ""))[0::2])
+    lines = [line for line in body.splitlines() if not line.lstrip().startswith("#")]
+    return "\n".join(lines).strip()
+
+
+def _first_moment(text: str) -> float | None:
+    """The first citation inside a paragraph, as seconds.
+
+    A summary names the moment in the text, not in the heading, so the paragraph
+    is where a section's start can be read from.
+    """
+    found = _CITATION_TIME_RE.search(_block_prose(text))
+    if not found:
+        return None
+    if found.group(3) is not None:
+        return int(found.group(1)) * 3600 + int(found.group(2)) * 60 + int(found.group(3))
+    return int(found.group(1)) * 60 + int(found.group(2))
+
 
 def _sections(prose: str) -> list[dict]:
     """Every `###` section: which blocks it spans, its text, and its moment.
 
-    A summary of a recording is a walk through it, so its headings carry the
-    second they begin at. That second is what decides where an example goes: the
-    code belongs in the stretch it appeared in, not in the paragraph that happens
-    to use the same words.
+    A summary of a recording is a walk through it, so each of its stretches has a
+    second on it. That second decides where an example goes: the code belongs in
+    the stretch it appeared in, not in the paragraph that happens to use the same
+    words. The heading may carry the second (older answers did); when it does
+    not, the first citation in the section's text does.
     """
     blocks = prose.split("\n\n")
     starts = [index for index, block in enumerate(blocks) if block.lstrip().startswith("#")]
@@ -1221,11 +1251,41 @@ def _sections(prose: str) -> list[dict]:
         end = starts[position + 1] - 1 if position + 1 < len(starts) else len(blocks) - 1
         found = _HEADING_TIME_RE.match(blocks[start])
         seconds = int(found.group(1)) * 60 + int(found.group(2)) if found else None
+        if seconds is None:
+            for index in range(start, end + 1):
+                seconds = _first_moment(blocks[index])
+                if seconds is not None:
+                    break
         sections.append(
             {"start": start, "end": end, "text": "\n\n".join(blocks[start : end + 1]),
              "seconds": seconds}
         )
     return sections
+
+
+def _paragraph_for_moment(blocks: list, section: dict, seconds: float | None) -> int:
+    """Which block of the section an example of that second goes after.
+
+    Each paragraph ends with the moment it explains, so an example that appears at
+    0:28 belongs after the last paragraph whose citation has already passed: the
+    explanation first, the code it was explaining straight underneath it. A
+    section whose paragraphs carry no time still gets the block after its last
+    paragraph, never between its heading and its text.
+    """
+    chosen = None
+    last_prose = None
+    for index in range(max(section["start"], 0), section["end"] + 1):
+        if not _block_prose(blocks[index]):
+            continue
+        last_prose = index
+        if seconds is None:
+            continue
+        moment = _first_moment(blocks[index])
+        if moment is not None and moment <= seconds:
+            chosen = index
+    if chosen is not None:
+        return chosen
+    return last_prose if last_prose is not None else section["end"]
 
 
 def _best_section(sections: list, row: dict):
@@ -1366,7 +1426,7 @@ def _insert_examples(
         used.add(index)
         placed += 1
         # A marker sits on its own line; the block needs a paragraph break on
-        # both sides or markdown glues the caption to the sentence above it.
+        # both sides or markdown glues the fence to the sentence above it.
         return "\n\n" + _example_block_text(rows[index]) + "\n\n"
 
     text = _MARKER_RE.sub(_replace, text)
@@ -1386,23 +1446,26 @@ def _insert_examples(
             if section is None:
                 still_missing.append(row)
                 continue
-            additions.setdefault((section["start"], section["end"]), []).append(row)
-        # Bottom-up, so the indexes of the sections above stay valid, and in
-        # chronological order inside a section: the reader meets the examples in
+            # Inside the section, the block follows the paragraph that has
+            # already reached the example's moment: the explanation first, then
+            # the code it was explaining.
+            at = _paragraph_for_moment(blocks, section, seconds)
+            additions.setdefault(at, []).append(row)
+        # Bottom-up, so the indexes of the paragraphs above stay valid, and in
+        # chronological order inside a group: the reader meets the examples in
         # the order the video showed them.
-        for (_start, end), group in sorted(
-            additions.items(), key=lambda item: item[0][1], reverse=True
-        ):
+        for at, group in sorted(additions.items(), key=lambda item: item[0], reverse=True):
             group.sort(key=lambda item: _stamp_seconds(item.get("t")))
-            blocks.insert(end + 1, "\n\n".join(_example_block_text(row) for row in group))
+            blocks.insert(at + 1, "\n\n".join(_example_block_text(row) for row in group))
             placed += len(group)
         text = "\n\n".join(blocks)
         leftover = still_missing
 
     if leftover:
-        heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
+        # No moment and no section that fits: the code still goes in, as its own
+        # block, and without a heading of its own to introduce it.
         rendered = "\n\n".join(_example_block_text(row) for row in leftover)
-        text = f"{text}\n\n## {heading}\n\n{rendered}"
+        text = f"{text}\n\n{rendered}"
         print(f"[Summary] {len(leftover)} example(s) with no moment of their own, appended")
     print(f"[Summary] {placed} example block(s) placed in the walk-through")
     return text + "\n"
