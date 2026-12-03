@@ -49,3 +49,7 @@ backend/secrets/
 backend/queue/
 backend/jobs/
 backend/uploads/
+
+# Scratch probes and before/after answers from measurement sessions.
+probes/
+
