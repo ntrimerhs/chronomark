@@ -13,17 +13,29 @@ Two rules keep it honest and cheap:
   answering from its transcript, as before.
 """
 
+import base64
+import difflib
+import hashlib
 import json
 import os
 import re
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 import requests
+
+import frame_index
 
 API = "https://generativelanguage.googleapis.com"
 MODEL = os.getenv("GEMINI_VIDEO_MODEL", "gemini-flash-latest")
 MAX_LOG_ENTRIES = int(os.getenv("SCREEN_LOG_MAX_ENTRIES", "400") or "400")
 UPLOAD_TIMEOUT = 1800
+# A whole lecture read in one request is a single long generation: Gemini watches
+# six minutes of video before it writes the first line. Reading the same upload
+# in parallel windows costs one more request and answers in the time of the
+# slowest window instead of the sum of them.
+SLICE_SECONDS = int(os.getenv("SCREEN_SLICE_SECONDS", "90") or "90")
+SLICE_WORKERS = int(os.getenv("SCREEN_WORKERS", "4") or "4")
 
 PROMPT = (
     "This is a recorded lecture. List every distinct thing shown on screen, in "
@@ -35,6 +47,20 @@ PROMPT = (
     "prose: "
     '[{"t": "MM:SS", "kind": "slide|editor|console|diagram|table|browser|other", '
     '"text": "what the screen shows, one sentence", "verbatim": "exact text, or empty"}]'
+)
+
+
+SLICE_PROMPT = (
+    "This is one excerpt of a recorded lecture, starting at __START__. List every "
+    "distinct thing shown on screen inside this excerpt only, in order: slides, "
+    "the editor, code, terminals, diagrams, tables, browser windows. When code or "
+    "text appears, transcribe it VERBATIM in the 'verbatim' field, keeping quotes, "
+    "punctuation and indentation exactly as shown. If you are not sure what a "
+    "frame shows, leave the entry out rather than guessing. Give the timestamps "
+    "relative to the start of this excerpt, the first one at 00:00. Reply with a "
+    'JSON array only, no prose: [{"t": "MM:SS", "kind": '
+    '"slide|editor|console|diagram|table|browser|other", "text": "what the screen '
+    'shows, one sentence", "verbatim": "exact text, or empty"}]'
 )
 
 
@@ -137,8 +163,49 @@ def _parse(raw: str) -> list[dict]:
     return [entry for entry in entries if isinstance(entry, dict) and entry.get("text")]
 
 
+def _ask(info: dict, prompt: str, start: float = 0.0, end: float = 0.0) -> list[dict]:
+    """One request against an uploaded file, optionally over a time window."""
+    part = {
+        "file_data": {"file_uri": info["uri"], "mime_type": "video/mp4"},
+    }
+    if end > start:
+        # Gemini reads only this stretch of the upload; the timestamps it returns
+        # are relative to it, and the caller shifts them back.
+        part["video_metadata"] = {
+            "start_offset": f"{int(start)}s",
+            "end_offset": f"{int(end)}s",
+        }
+    response = requests.post(
+        f"{API}/v1beta/models/{MODEL}:generateContent?key={_key()}",
+        headers={"Content-Type": "application/json"},
+        json={
+            "contents": [{"parts": [part, {"text": prompt}]}],
+            "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
+        },
+        timeout=900,
+    )
+    try:
+        payload = response.json()
+    except ValueError:
+        print(f"[Screen] unreadable reply: {response.text[:200]}")
+        return []
+    usage = payload.get("usageMetadata") or {}
+    try:
+        raw = payload["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError):
+        print(f"[Screen] no log returned: {str(payload)[:200]}")
+        return []
+    entries = _parse(raw)
+    if usage:
+        print(
+            f"[Screen] window {_mmss(start)}-{_mmss(end) or 'end'}: {len(entries)} entries, "
+            f"{usage.get('promptTokenCount', 0)} video tokens"
+        )
+    return entries
+
+
 def screen_log(chunks, size: int, duration: float = 0.0) -> list[dict]:
-    """Upload a video stream and return its screen log, oldest first."""
+    """Upload a video stream once and read its screen log, in parallel windows."""
     if not configured():
         return []
     upload_url = _open_upload(size)
@@ -146,35 +213,40 @@ def screen_log(chunks, size: int, duration: float = 0.0) -> list[dict]:
     name = info["name"]
     try:
         _wait_active(name)
-        response = requests.post(
-            f"{API}/v1beta/models/{MODEL}:generateContent?key={_key()}",
-            headers={"Content-Type": "application/json"},
-            json={
-                "contents": [
-                    {
-                        "parts": [
-                            {"file_data": {"file_uri": info["uri"], "mime_type": "video/mp4"}},
-                            {"text": PROMPT},
-                        ]
-                    }
-                ],
-                "generationConfig": {"temperature": 0.1, "maxOutputTokens": 4096},
-            },
-            timeout=900,
-        )
-        payload = response.json()
-        usage = payload.get("usageMetadata") or {}
-        try:
-            raw = payload["candidates"][0]["content"]["parts"][0]["text"]
-        except (KeyError, IndexError):
-            print(f"[Screen] no log returned: {str(payload)[:200]}")
-            return []
-        entries = _parse(raw)[:MAX_LOG_ENTRIES]
+        windows = []
+        if duration and duration > SLICE_SECONDS:
+            start = 0.0
+            while start < duration:
+                windows.append((start, min(start + SLICE_SECONDS, duration)))
+                start += SLICE_SECONDS
+        if not windows:
+            entries = _ask(info, PROMPT)
+            print(
+                f"[Screen] {len(entries)} entries from one request"
+            )
+            return entries[:MAX_LOG_ENTRIES]
+
+        def one(window):
+            start, end = window
+            # Not str.format: the prompt is mostly JSON braces.
+            prompt = SLICE_PROMPT.replace("__START__", _mmss(start))
+            return start, _ask(info, prompt, start, end)
+
+        entries = []
+        with ThreadPoolExecutor(max_workers=min(SLICE_WORKERS, len(windows))) as pool:
+            for start, found in pool.map(one, windows):
+                for entry in found:
+                    # The window answers in its own clock: put it back on the
+                    # video's clock before anything else looks at it.
+                    entry = dict(entry)
+                    entry["t"] = _mmss(_seconds(entry.get("t")) + start)
+                    entries.append(entry)
+        entries.sort(key=lambda item: _seconds(item.get("t")))
         print(
-            f"[Screen] {len(entries)} entries, {usage.get('promptTokenCount', 0)} video tokens, "
-            f"{usage.get('totalTokenCount', 0)} total"
+            f"[Screen] {len(entries)} entries from {len(windows)} window(s) "
+            f"of {SLICE_SECONDS}s in parallel"
         )
-        return entries
+        return entries[:MAX_LOG_ENTRIES]
     finally:
         _delete_file(name)
 
@@ -206,6 +278,218 @@ def screen_segments(entries: list[dict], duration: float = 0.0) -> list[dict]:
 def _mmss(seconds: float) -> str:
     total = max(0, int(float(seconds or 0)))
     return f"{total // 60}:{total % 60:02d}"
+
+
+# ---------------------------------------------------------------------------
+# One frame at a time, read twice.
+#
+# Asking a model to describe a slide and to transcribe it in the same breath
+# produced neither: the description drifted into a summary of the bullet points
+# and the "verbatim" field arrived tidied, with a wrapped line joined and a code
+# example silently completed. The two jobs are separate skills, so they get
+# separate readers. Gemini says what the screen is, in one or two sentences and
+# in the language of the lecture; Document AI says exactly what is written on
+# it, character for character. The segment carries both, and the answer can
+# therefore quote the code without inventing it.
+#
+# A slide stays up for minutes, so the same screen comes back from frame after
+# frame. What identifies a screen here is its text, not its pixels: a cursor
+# that moved two pixels changes the JPEG and changes nothing on the slide. A
+# repeat folds into the segment before it and extends the moment it was visible
+# for; a slide that returns after another one gets its own segment, because a
+# citation should land where the reader saw it.
+# ---------------------------------------------------------------------------
+
+FRAME_PROMPT = (
+    "This is one still from a recorded lecture. In one or two sentences, say what "
+    "the screen shows and what the reader is meant to take from it: whether it is a "
+    "slide, an editor, a terminal, a diagram, a table or a browser window, which "
+    "subject it covers, and anything that changed since the previous screen. Do not "
+    "transcribe the text on it: the words are read separately and repeating them "
+    "here only doubles the index. Write it in __LANGUAGE__."
+)
+FRAME_WORKERS = int(os.getenv("FRAME_READ_WORKERS", "6") or "6")
+# How long a screen is assumed to have stayed up when nothing follows it: the
+# last slide of a recording has no next frame to hand it an end.
+FRAME_SPAN = int(os.getenv("FRAME_SEGMENT_SPAN", "45") or "45")
+
+# Filled by describe(): the frame pass is the only place that pays for images,
+# so the totals are what the cost measurement reads.
+FRAME_USAGE = {"images": 0, "prompt_tokens": 0, "output_tokens": 0}
+
+
+def describe(image_bytes: bytes, language: str = "Greek") -> str:
+    """What this still shows, in one or two sentences, from Gemini."""
+    if not _key() or not image_bytes:
+        return ""
+
+    body = {
+        "contents": [
+            {
+                "parts": [
+                    {
+                        "inline_data": {
+                            "mime_type": "image/jpeg",
+                            "data": base64.b64encode(image_bytes).decode("ascii"),
+                        }
+                    },
+                    {"text": FRAME_PROMPT.replace("__LANGUAGE__", language or "Greek")},
+                ]
+            }
+        ],
+        # Thinking on a still costs four seconds and four hundred tokens to
+        # arrive at the same sentence. A description is not a reasoning task.
+        "generationConfig": {
+            "temperature": 0.1,
+            "maxOutputTokens": 400,
+            "thinkingConfig": {"thinkingBudget": 0},
+        },
+    }
+    try:
+        response = requests.post(
+            f"{API}/v1beta/models/{MODEL}:generateContent?key={_key()}",
+            headers={"Content-Type": "application/json"},
+            json=body,
+            timeout=120,
+        )
+    except Exception as error:  # noqa: BLE001 - a frame without a description still has its text
+        print(f"[Frames] describe failed: {error}")
+        return ""
+
+    try:
+        payload = response.json()
+    except ValueError:
+        print(f"[Frames] describe returned no JSON: {response.text[:160]}")
+        return ""
+    if response.status_code != 200:
+        print(f"[Frames] describe HTTP {response.status_code}: {str(payload)[:160]}")
+        return ""
+
+    usage = payload.get("usageMetadata") or {}
+    if usage:
+        FRAME_USAGE["images"] += 1
+        FRAME_USAGE["prompt_tokens"] += int(usage.get("promptTokenCount") or 0)
+        FRAME_USAGE["output_tokens"] += int(
+            (usage.get("candidatesTokenCount") or 0) + (usage.get("thoughtsTokenCount") or 0)
+        )
+    try:
+        text = payload["candidates"][0]["content"]["parts"][0]["text"]
+    except (KeyError, IndexError, TypeError):
+        return ""
+    return " ".join(str(text or "").split()).strip()
+
+
+def read_frames(frames, language: str = "Greek") -> list[dict]:
+    """Both reads for every frame: what it is, and what it says.
+
+    ``frames`` is [(seconds, JPEG bytes)] in chronological order. The two reads
+    run side by side across frames, not inside a frame, because Document AI
+    answers in a second and Gemini in four: six frames in flight keeps both
+    services busy and the whole pass shorter than a single video upload.
+    """
+    if not frames:
+        return []
+
+    def one(item):
+        moment, picture = item
+        return float(moment), describe(picture, language), frame_index.ocr(picture)
+
+    entries = []
+    with ThreadPoolExecutor(max_workers=min(FRAME_WORKERS, len(frames))) as pool:
+        for moment, description, shown in pool.map(one, frames):
+            if not description and not shown:
+                continue
+            line = f"[{_mmss(moment)}] Οθόνη: {description}".rstrip()
+            if shown:
+                line += f"\nShown: {shown}"
+            entries.append(
+                {"seconds": moment, "description": description, "shown": shown, "text": line}
+            )
+    entries.sort(key=lambda entry: entry["seconds"])
+    return entries
+
+
+def _screen_key(entry: dict) -> str:
+    """Identity of a screen: its OCR text when there is one, else its description.
+
+    The description is written fresh for every frame, so the same slide gets two
+    different sentences and the words on it come back identical. Hashing the
+    words is what makes the dedupe work; the description is the fallback for a
+    frame whose text could not be read at all.
+    """
+    raw = entry.get("shown") or entry.get("description") or ""
+    cleaned = re.sub(r"\s+", " ", str(raw).lower()).strip()
+    cleaned = re.sub(r"[^\w\u0370-\u03ff ]+", "", cleaned)
+    return hashlib.sha1(cleaned.encode("utf-8")).hexdigest()
+
+
+# Two frames of the same slide rarely read back byte for byte: an underline
+# drawn on the slide, a cursor, one character picked up on one frame and missed
+# on the next. An identical hash therefore merges only the easy pairs, which is
+# how a single slide became seventeen segments. Above this share of shared text
+# it is the same screen and the second frame only extends the first.
+SCREEN_SIMILARITY = float(os.getenv("FRAME_SCREEN_SIMILARITY", "0.85") or "0.85")
+
+
+def _screen_text(entry: dict) -> str:
+    raw = entry.get("shown") or entry.get("description") or ""
+    return re.sub(r"\s+", " ", str(raw).lower()).strip()[:1500]
+
+
+def _same_screen(left: dict, right: dict) -> bool:
+    if left["key"] == right["key"]:
+        return True
+    if left["key"] and right["key"] and left["chars"] < 40 and right["chars"] < 40:
+        # Two short readings that are not identical are different screens; the
+        # similarity of a dozen characters is noise.
+        return False
+    return difflib.SequenceMatcher(None, left["norm"], right["norm"]).ratio() >= SCREEN_SIMILARITY
+
+
+def screen_segments_from_frames(
+    frames, duration: float = 0.0, language: str = "Greek"
+) -> list[dict]:
+    """The whole screen pass: read the frames, fold the repeats, cut segments."""
+    before = dict(FRAME_USAGE)
+    entries = read_frames(frames, language)
+    if not entries:
+        return []
+
+    kept = []
+    for entry in entries:
+        norm = _screen_text(entry)
+        candidate = {
+            "seconds": entry["seconds"],
+            "text": entry["text"],
+            "key": _screen_key(entry),
+            "norm": norm,
+            "chars": len(norm),
+        }
+        if kept and _same_screen(kept[-1], candidate):
+            # The same screen, later. Extend the moment it was visible for, and
+            # keep the fuller reading of the two: a frame caught while the slide
+            # was fading in reads half the text.
+            if candidate["chars"] > kept[-1]["chars"] + 40:
+                kept[-1]["text"] = candidate["text"]
+                kept[-1]["norm"] = candidate["norm"]
+                kept[-1]["chars"] = candidate["chars"]
+                kept[-1]["key"] = candidate["key"]
+            continue
+        kept.append(candidate)
+
+    segments = []
+    for index, item in enumerate(kept):
+        following = kept[index + 1]["seconds"] if index + 1 < len(kept) else duration
+        end = following if following and following > item["seconds"] else item["seconds"] + FRAME_SPAN
+        segments.append({"timestamp": [item["seconds"], end], "text": item["text"]})
+
+    print(
+        f"[Frames] {len(segments)} distinct screens of {len(frames)} frames; "
+        f"{FRAME_USAGE['images'] - before['images']} described, "
+        f"{FRAME_USAGE['prompt_tokens'] - before['prompt_tokens']} tokens in, "
+        f"{FRAME_USAGE['output_tokens'] - before['output_tokens']} out"
+    )
+    return segments
 MAX_UPLOAD_BYTES = int(os.getenv('SCREEN_LOG_MAX_BYTES', str(3 * 1024 ** 3)) or str(3 * 1024 ** 3))
 class _ChunkReader:
     """A file-like view of a stream, so requests sends a Content-Length.

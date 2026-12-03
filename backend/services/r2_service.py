@@ -311,6 +311,68 @@ def create_multipart_upload(
     }
 
 
+def presign_upload_parts(
+    file_key: str,
+    upload_id: str,
+    part_numbers,
+    expires_in: int = 3600,
+) -> list:
+    """Sign one PUT per part, so the browser sends the bytes instead of us.
+
+    This is the whole point of the direct path: with these URLs the video never
+    touches this server at all. The signature covers the bucket, the key, the
+    upload id and the part number and nothing else, so a leaked URL can only
+    rewrite one part of one upload, and only until it expires.
+    """
+    key = validate_file_key(file_key)
+    upload_id = str(upload_id or "").strip()
+    if not upload_id:
+        raise ValueError("missing upload id")
+    numbers = [int(number) for number in part_numbers]
+    if not numbers:
+        raise ValueError("no parts requested")
+    if any(not 1 <= number <= 10000 for number in numbers):
+        raise ValueError("part numbers must be between 1 and 10000")
+    expires_in = int(expires_in)
+    if not 60 <= expires_in <= 604800:
+        raise ValueError("expires_in must be between 60 and 604800 seconds")
+
+    client = _get_client()
+    signed = []
+    for number in numbers:
+        try:
+            url = client.generate_presigned_url(
+                "upload_part",
+                Params={
+                    "Bucket": R2_BUCKET_NAME,
+                    "Key": key,
+                    "UploadId": upload_id,
+                    "PartNumber": number,
+                },
+                ExpiresIn=expires_in,
+            )
+        except (BotoCoreError, ClientError) as error:
+            raise RuntimeError(f"Could not sign part {number}: {error}") from error
+        signed.append({"part": number, "url": url})
+    return signed
+
+
+def object_size(file_key: str):
+    """The stored size of an object, or None if it cannot be read.
+
+    Used after a direct upload to check that what landed in the bucket is the
+    size the browser promised: a part that silently went missing would otherwise
+    surface much later, as a lecture that transcribes to silence.
+    """
+    try:
+        key = validate_file_key(file_key)
+        head = _get_client().head_object(Bucket=R2_BUCKET_NAME, Key=key)
+        return int(head.get("ContentLength") or 0)
+    except (BotoCoreError, ClientError) as error:
+        print(f"[R2] could not read the size of {file_key}: {error}")
+        return None
+
+
 def upload_multipart_part(file_key: str, upload_id: str, part_number: int, data: bytes) -> str:
     """Send one part and return its ETag, which the completion needs."""
     if not data:

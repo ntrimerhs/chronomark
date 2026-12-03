@@ -55,6 +55,9 @@ _MAX_CONTEXT_CHARS = {"openai": 120_000, "hf": 26_000}
 # response stopped mid-explanation, which reads as the model skipping the rest
 # and moving on. gpt-4o-mini accepts far more, so the ceiling was the problem.
 _MAX_OUTPUT_TOKENS = 1600
+# A summary ends with the examples array, and a cut array is worse than a long
+# answer: the reader sees the raw JSON and the continuation repeats it.
+_SUMMARY_OUTPUT_TOKENS = 3200
 _TEMPERATURE = 0.25
 
 # A document answer is a long-form read: summaries and study guides were being
@@ -203,6 +206,16 @@ def complete_with_continuation(messages, max_tokens, temperature=None):
         )
         choice = completion.choices[0]
         piece = choice.message.content or ""
+        # What this answer cost, in the one unit that is comparable between
+        # questions: the tokens that went in and the ones that came back. The
+        # screen material lives in the prompt, so an answer that got richer is
+        # visible here as a bigger number and not as a vague feeling.
+        usage = getattr(completion, "usage", None)
+        if usage is not None:
+            print(
+                f"[LLM] tokens: {getattr(usage, 'prompt_tokens', 0)} in, "
+                f"{getattr(usage, 'completion_tokens', 0)} out"
+            )
         # A continuation resumes at the exact character the budget cut, so
         # "39" + "40" would read as one number: keep the words apart.
         if parts and piece and not parts[-1][-1:].isspace() and not piece[:1].isspace():
@@ -979,6 +992,105 @@ def document_notes(context: str, language: str = "the document's language"):
         return "", False
 
 
+_FRAME_BATCH_PROMPT = (
+    "These are __COUNT__ frames from one recorded lecture, in the order they appear. "
+    "For each frame, say what is on screen and reproduce the text VERBATIM: the "
+    "slide's title and bullets, code with its punctuation and indentation, console "
+    "output, a diagram's labels. Keep the verbatim field under 600 characters; when "
+    "there is more, keep the part that matters and mark the cut with ' ... '. Do not "
+    "describe the room, the person or the quality of the picture, and do not guess "
+    "at what you cannot read.\n"
+    "Reply with a JSON array only, one object per frame, in the same order: "
+    '[{"kind": "slide|editor|console|diagram|table|browser|other", '
+    '"text": "one sentence on what the frame shows", '
+    '"verbatim": "the exact text, or empty"}]'
+)
+
+
+def _json_objects(text: str) -> list:
+    """Every complete {...} in a reply, even when the array was cut short.
+
+    A batch of five frames with real code on them can run past the output budget,
+    and the tail of the JSON is what gets lost. Salvaging the objects that did
+    arrive keeps four frames out of five.
+    """
+    objects = []
+    depth = 0
+    start = -1
+    for index, character in enumerate(text):
+        if character == "{":
+            if depth == 0:
+                start = index
+            depth += 1
+        elif character == "}":
+            depth -= 1
+            if depth == 0 and start >= 0:
+                try:
+                    objects.append(json.loads(text[start : index + 1]))
+                except ValueError:
+                    pass
+                start = -1
+            elif depth < 0:
+                depth = 0
+    return objects
+
+
+def read_frames(frames: list) -> list[str]:
+    """One call for several frames: what each of them shows.
+
+    ``frames`` is [(seconds, data_url)] in chronological order. The seconds are
+    not sent to the model: the caller already knows when each picture was taken,
+    and a model that repeats them back gets one of them wrong.
+    """
+    if not _openai_client or not frames:
+        return ["" for _ in frames]
+
+    content = [
+        {
+            "type": "text",
+            "text": _FRAME_BATCH_PROMPT.replace("__COUNT__", str(len(frames))),
+        }
+    ]
+    for _, url in frames:
+        content.append({"type": "image_url", "image_url": {"url": url}})
+
+    try:
+        completion = _create(
+            model=_OPENAI_MODEL,
+            messages=[{"role": "user", "content": content}],
+            max_tokens=4000,
+            temperature=0,
+        )
+    except Exception as error:  # noqa: BLE001 - one failed batch is not a failed upload
+        print(f"[Frames] batch read failed: {error}")
+        return ["" for _ in frames]
+
+    raw = completion.choices[0].message.content or ""
+    entries = []
+    try:
+        start, end = raw.find("["), raw.rfind("]")
+        if start >= 0 and end > start:
+            parsed = json.loads(raw[start : end + 1])
+            if isinstance(parsed, list):
+                entries = parsed
+    except ValueError:
+        entries = []
+    if not entries:
+        entries = _json_objects(raw)
+
+    texts = []
+    for index in range(len(frames)):
+        entry = entries[index] if index < len(entries) and isinstance(entries[index], dict) else {}
+        text = " ".join(str(entry.get("text") or "").split())
+        verbatim = str(entry.get("verbatim") or "").strip()
+        kind = str(entry.get("kind") or "other").strip() or "other"
+        line = f"({kind}) {text}" if text else ""
+        if verbatim:
+            line += f"\nShown: {verbatim[:1200]}"
+        texts.append(line.strip())
+    return texts
+
+
 def transcribe_image(data_url: str) -> str:
     """Read every piece of text visible in a frame.
 
@@ -1207,6 +1319,21 @@ def digest_segment(text: str, label: str = ""):
     return payload or None
 
 
+def screen_material_in(context: str) -> bool:
+    """True when the context carries what the screen showed, not just speech.
+
+    A screen segment arrives as "[0:15] Οθόνη: <what it is>" followed by a
+    "Shown:" line with the text read off the slide. The older local pass wrote
+    "[on screen] ..." with no time. Either shape means the answer has screen
+    material to answer from, and the rules that go with it apply.
+    """
+    text = str(context or "")
+    if "Shown:" in text:
+        return True
+    lowered = text.lower()
+    return "[on screen]" in lowered or "οθόνη:" in lowered
+
+
 def ask_llama(
     question: str,
     context: str,
@@ -1216,6 +1343,37 @@ def ask_llama(
     transcript_available: bool = True,
     images: list[str] | None = None,
 ):
+    has_screen = screen_material_in(context)
+    screen_instruction = ""
+    if has_screen:
+        screen_instruction = (
+            "\nWHAT THE SCREEN SHOWED (this video was read frame by frame):\n"
+            "- The excerpts above start with what was on screen: a line "
+            "'[mm:ss] Οθόνη: <what the frame shows>' and, under it, 'Shown:' with "
+            "the exact text that was on the slide, in the editor or in the "
+            "terminal. That text is read from the pixels, so it is what the video "
+            "really showed.\n"
+            "- When the question is about what the video shows, teaches, "
+            "demonstrates or displays, say plainly what was on screen at that "
+            "point. Not what the speaker said about it: what the screen held. "
+            "Name the kind of window and the thing on it before explaining it.\n"
+            "- Any code, command, prompt, formula or file name taken from a "
+            "screen excerpt is copied exactly as the 'Shown:' line has it, "
+            "character for character, inside a fenced code block with the right "
+            "language tag. Do not tidy it, do not correct it, do not complete a "
+            "line that is cut off at the bottom of the frame, and never write code "
+            "the screen did not show as if it did. If the screen text is partial, "
+            "show the part that is there and say that it is partial.\n"
+            "- Explain each example on the screen step by step: what it does, what "
+            "happens at each line or each instruction, and what the result is, in "
+            "the order the screen presents it. A reader who paused on that slide "
+            "should find the same steps in the answer.\n"
+            "- When the screen and the speech disagree, the screen is the "
+            "evidence for what was shown and the speech for what was explained: "
+            "say that the slide said one thing and the speaker described it "
+            "differently, rather than picking one silently.\n"
+        )
+
     if not transcript_available:
         style_instruction = (
             "No transcript excerpts are available. Answer the user's question "
@@ -1227,12 +1385,26 @@ def ask_llama(
     elif summary_mode:
         style_instruction = (
             "The user wants a summary of the entire video. You are given ALL "
-            "the transcript segments in chronological order. Write a thorough "
-            "summary that covers the main topic, every significant concept or "
-            "point the video introduces, key examples, and the overall flow. "
-            "After summarising the video content, add a short paragraph of "
-            "relevant general knowledge that gives the user useful context "
-            "about the subject matter. Keep the tone clear and educational. "
+            "the transcript segments in chronological order, together with the "
+            "lines read off the screen.\n"
+            "Write a thorough summary that covers the main topic, every "
+            "significant concept, and the overall flow.\n"
+            "The prose never lists the examples: it says what the lecture is "
+            "about, the array below carries the examples, and no example is "
+            "described twice.\n"
+            "After the prose, a short paragraph of relevant general knowledge "
+            "that gives the reader useful context. Keep the tone clear and "
+            "educational.\n"
+            "Then the examples, as the LAST thing in your reply, in one fenced "
+            "json block with nothing after it, one object per example, in "
+            "chronological order, each example exactly once even when it is shown "
+            "twice in the recording (use the second it first appears):\n"
+            '```json\n[{"t": "M:SS", "title": "three words naming the example", '
+            '"detail": "one sentence on what it demonstrates", '
+            '"code": "the exact code or text as shown, or empty"}]\n```\n'
+            "Every example the lecture gives belongs in that array: the ones the "
+            "lecturer talks about and the ones that only exist on screen. Leave "
+            "one out and the reader will notice.\n"
         )
     else:
         style_instruction = (
@@ -1280,10 +1452,12 @@ def ask_llama(
                 "- Vary sentence length. A short sentence is fine.\n"                "\nTIMESTAMPS (citations):\n"
                 "- Excerpts labelled [mm:ss-mm:ss] are speech. Cite those for "
                 "when something is explained.\n"
-                "- Excerpts labelled [on screen] are text read off a slide and "
-                "carry no time by design. Never attach a time to them, and never "
-                "treat the moment a slide first appeared as the moment the topic "
-                "was explained.\n"
+                "- Excerpts labelled [mm:ss] Οθόνη: (or the older [on screen]) "
+                "are what was visible ON SCREEN at that second, and the text under "
+                "their 'Shown:' line is what the slide really said. Use their "
+                "time when the paragraph is about what the video showed. Never "
+                "use them as the moment a topic was explained, and never attach "
+                "their time to a claim that came from the speech.\n"
                 "- Every paragraph that tells the user something about the video "
                 "ends with exactly one citation: the start time of the excerpt it "
                 "came from, written as inline code in mm:ss format, e.g. "
@@ -1386,6 +1560,7 @@ def ask_llama(
                 "moving through the states with plain text arrows such as "
                 "`q0 --1--> q1`. For a data structure, show the operations "
                 "and the resulting state after each step.\n"
+                f"{screen_instruction}"
                 f"{style_instruction}"
                 "Use prior conversation turns (if any) to understand follow-up "
                 "questions.\n"
@@ -1433,9 +1608,16 @@ def ask_llama(
 
     if _openai_client:
         try:
+            budget = _MAX_OUTPUT_TOKENS
+            if summary_mode:
+                # A summary is long, and it ends with a JSON array that is not
+                # allowed to be cut: a cut array is a list the reader sees as raw
+                # markdown, and the continuation round would start the array
+                # again, so the examples appeared twice.
+                budget = _SUMMARY_OUTPUT_TOKENS
             raw, truncated = complete_with_continuation(
                 messages_for("openai"),
-                _MAX_OUTPUT_TOKENS,
+                budget,
             )
             if truncated:
                 print("[LLM] answer still unfinished after the continuation rounds")

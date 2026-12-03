@@ -1,4 +1,4 @@
-from fastapi import FastAPI, Request, UploadFile, BackgroundTasks, Form, HTTPException
+from fastapi import FastAPI, Request, UploadFile, BackgroundTasks, Form, HTTPException, Query
 from fastapi.concurrency import run_in_threadpool
 from fastapi.middleware.cors import CORSMiddleware
 from fastapi.middleware.gzip import GZipMiddleware
@@ -37,6 +37,7 @@ from qdrant_store import client, TEXT_COLLECTION, FRAME_COLLECTION, search_text,
 from qdrant_client import models as qmodels
 import metrics
 import auth_guard
+import frame_index
 import gemini_video
 
 from llama import (
@@ -119,9 +120,9 @@ def _is_summary_request(text: str) -> bool:
             "summary",
             "overview",
             "what is this video about",
-            "Ο„ΞΉ Ξ΄ΞµΞ―Ο‡Ξ½ΞµΞΉ",
-            "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·",
-            "ΟƒΟΞ½ΞΏΟΞ·",
+            "τι δείχνει",
+            "περίληψη",
+            "σύνοψη",
         )
     )
 
@@ -144,18 +145,18 @@ def _is_chapter_continue(text: str) -> bool:
             "next chapter",
             "next section",
             "keep going",
-            "ΟƒΟ…Ξ½Ξ­Ο‡ΞΉΟƒΞµ",
-            "ΟƒΟ…Ξ½ΞµΟ‡ΞΉΟƒΞµ",
-            "ΟƒΟ…Ξ½Ξ­Ο‡ΞµΞΉΞ±",
-            "ΟƒΟ…Ξ½ΞµΟ‡ΞµΞΉΞ±",
-            "ΟƒΟ…Ξ½Ξ­Ο‡ΞΉΟƒΞ­",
-            "ΟƒΟ…Ξ½ΞµΟ‡ΞΉΟƒΞµ Ο€Ξ±ΟΞ±ΞΊΞ±Ξ»Ο‰",
-            "ΞµΟ€ΟΞΌΞµΞ½ΞΏ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
-            "ΞµΟ€ΞΏΞΌΞµΞ½ΞΏ ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ",
-            "Ο€Ξ±ΟΞ±ΞΊΞ¬Ο„Ο‰",
-            "Ο€Ξ±ΟΞ±ΞΊΞ±Ο„Ο‰",
-            "Ο€ΟΞΏΟ‡ΟΟΞ±",
-            "Ο€ΟΞΏΟ‡Ο‰ΟΞ±",
+            "συνέχισε",
+            "συνεχισε",
+            "συνέχεια",
+            "συνεχεια",
+            "συνέχισέ",
+            "συνεχισε παρακαλω",
+            "επόμενο κεφάλαιο",
+            "επομενο κεφαλαιο",
+            "παρακάτω",
+            "παρακατω",
+            "προχώρα",
+            "προχωρα",
         )
     )
 
@@ -195,31 +196,31 @@ _COVERAGE_PHRASES = (
     "go through the document",
     "walk me through",
     "what is this video about",
-    "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·",
-    "ΟƒΟΞ½ΞΏΟΞ·",
-    "ΟƒΟ…Ξ½ΞΏΟ",
-    "Ξ±Ξ½Ξ¬Ξ»Ο…Οƒ",
-    "ΞµΞΎΞ®Ξ³Ξ·ΟƒΞ­ ΞΌΞΏΟ… Ο„ΞΏ Ξ­Ξ³Ξ³ΟΞ±Ο†ΞΏ",
-    "ΞΏΞ»ΟΞΊΞ»Ξ·ΟΞΏ",
-    "ΟΞ»ΞΏ Ο„ΞΏ Ξ²Ξ―Ξ½Ο„ΞµΞΏ",
-    "ΟΞ»ΞΏ Ο„ΞΏ Ξ­Ξ³Ξ³ΟΞ±Ο†ΞΏ",
-    "ΟΞ»ΞµΟ‚ Ο„ΞΉΟ‚ ΞµΞ½ΟΟ„Ξ·Ο„ΞµΟ‚",
-    "ΟΞ»Ξ± Ο„Ξ± ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞ±",
-    "ΞΊΞ¬ΞΈΞµ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
-    "ΞΊΞ¬ΞΈΞµ ΞµΞ½ΟΟ„Ξ·Ο„Ξ±",
-    "ΞµΞ½ΟΟ„Ξ·Ο„Ξ± Ο€ΟΞΏΟ‚ ΞµΞ½ΟΟ„Ξ·Ο„Ξ±",
-    "ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ Ο€ΟΞΏΟ‚ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ",
-    "Ο„ΞΉ Ξ»Ξ­ΞµΞΉ Ο„ΞΏ Ξ²Ξ―Ξ½Ο„ΞµΞΏ",
-    "Ο„ΞΉ Ξ΄ΞµΞ―Ο‡Ξ½ΞµΞΉ",
+    "περίληψη",
+    "σύνοψη",
+    "συνοψ",
+    "ανάλυσ",
+    "εξήγησέ μου το έγγραφο",
+    "ολόκληρο",
+    "όλο το βίντεο",
+    "όλο το έγγραφο",
+    "όλες τις ενότητες",
+    "όλα τα κεφάλαια",
+    "κάθε κεφάλαιο",
+    "κάθε ενότητα",
+    "ενότητα προς ενότητα",
+    "κεφάλαιο προς κεφάλαιο",
+    "τι λέει το βίντεο",
+    "τι δείχνει",
 )
 
 
 def _fold(text) -> str:
     """Lowercase, and drop the Greek tonos.
 
-    "ΟƒΟ…Ξ½ΟΟΞΉΟƒΞµ" and "ΟƒΟ…Ξ½ΞΏΟ" are the same request, and so are "Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ·" and
-    "Ο€ΞµΟΞΉΞ»Ξ·ΟΞ·". Matching raw strings made the accented spelling miss every time,
-    which is how "Ξ£Ο…Ξ½ΟΟΞΉΟƒΞµ Ο„ΞΏ ΞΊΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ 3" ended up treated as a narrow question.
+    "συνόψισε" and "συνοψ" are the same request, and so are "περίληψη" and
+    "περιληψη". Matching raw strings made the accented spelling miss every time,
+    which is how "Συνόψισε το κεφάλαιο 3" ended up treated as a narrow question.
     """
     decomposed = unicodedata.normalize("NFD", str(text or "").lower())
     return "".join(mark for mark in decomposed if not unicodedata.combining(mark))
@@ -253,7 +254,7 @@ def _names_one_chapter(text: str, chapters: list) -> bool:
             return True
     return bool(
         re.search(
-            r"(?:chapter|section|ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ|ΞµΞ½ΞΏΟ„Ξ·Ο„Ξ±)\s*#?\s*\d",
+            r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*\d",
             lowered,
         )
     )
@@ -261,7 +262,7 @@ def _names_one_chapter(text: str, chapters: list) -> bool:
 
 def _summary_query_for_language(language: str) -> str:
     if language == "Greek":
-        return "Ξ΄ΟΟƒΞµ ΞΌΞΉΞ± Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ· Ο„ΞΏΟ… Ξ²Ξ―Ξ½Ο„ΞµΞΏ ΞΌΞµ Ο„Ξ± Ξ²Ξ±ΟƒΞΉΞΊΞ¬ ΟƒΞ·ΞΌΞµΞ―Ξ±"
+        return "δώσε μια περίληψη του βίντεο με τα βασικά σημεία"
     return "give a summary of the video with the main points"
 
 
@@ -414,12 +415,12 @@ def _transcript_words(video_id=None):
 
 
 _EXAMPLE_BLOCK_RE = re.compile(
-    r"(?i)(?=^[^\n]*?(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ‘Ξ΅Ξ‘Ξ”Ξ•Ξ™Ξ“ΞΞ‘|Example)\s*\d*)", re.MULTILINE
+    r"(?i)(?=^[^\n]*?(?:Παράδειγμα|ΠΑΡΑΔΕΙΓΜΑ|Example)\s*\d*)", re.MULTILINE
 )
 
 
 _OCR_EXAMPLE_RE = re.compile(
-    r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d|string\.py|integer\.py|float\.py|boolean\.py"
+    r"(?i)(?:Παράδειγμα|Example)\s*\d|string\.py|integer\.py|float\.py|boolean\.py"
 )
 
 
@@ -429,6 +430,53 @@ def _mmss(seconds) -> str:
     except (TypeError, ValueError):
         return "0:00"
     return f"{total // 60}:{total % 60:02d}"
+
+
+# Two shapes of screen segment live in the index. The old local pass wrote
+# "[on screen] ..." with no time on purpose; the frame pass writes
+# "[0:15] Οθόνη: ..." followed by the line "Shown:" with the OCR text. Anything
+# that asks "is this a screen segment?" has to know both, or half the library
+# silently loses its on-screen material.
+_SCREEN_LABEL_RE = re.compile(
+    r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b)", re.IGNORECASE
+)
+
+
+def _is_screen_text(text) -> bool:
+    return bool(_SCREEN_LABEL_RE.match(str(text or "")))
+
+
+def _is_screen_payload(payload) -> bool:
+    """Screen by payload flag when there is one, by label otherwise."""
+    payload = payload or {}
+    if str(payload.get("kind") or "") == "screen":
+        return True
+    return _is_screen_text(payload.get("text"))
+
+
+def _span_seconds(payload) -> float | None:
+    payload = payload or {}
+    start, end = payload.get("start"), payload.get("end")
+    if not isinstance(start, (int, float)) or not isinstance(end, (int, float)):
+        return None
+    return max(0.0, float(end) - float(start))
+
+
+# A pill is a jump to a moment. A five-minute digest covers a window and no
+# particular second of it, so citing one drops the reader at the start of five
+# minutes they did not ask about; the same is true of any segment long enough to
+# be a summary rather than a remark. Screen segments are exempt: their span is
+# how long a slide stayed up, which is a fact about the video and not a window
+# that was compressed, and the moment it appeared is exactly where to jump.
+_CITATION_MAX_SPAN_SEC = 60.0
+
+
+def _citable_segment(point) -> bool:
+    payload = getattr(point, "payload", None) or {}
+    span = _span_seconds(payload)
+    if span is None or span < _CITATION_MAX_SPAN_SEC:
+        return True
+    return _is_screen_payload(payload)
 
 
 def _moment_in_question(question: str):
@@ -487,7 +535,7 @@ def _cached_examples(video_id, points, limit=8):
     on_screen = "\n\n".join(
         (p.payload.get("text") or "").strip()
         for p in sorted(points, key=lambda x: x.payload.get("start") or 0)
-        if (p.payload.get("text") or "").lstrip().startswith("[on screen]")
+        if _is_screen_text(p.payload.get("text"))
     )
     if not on_screen.strip():
         return []
@@ -512,7 +560,7 @@ def _example_chunks(points, limit=8):
     """The labelled on-screen example chunks, one per heading.
 
     Two shapes exist in the wild: a slide that labels each example
-    ("Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ± 2: integer.py") and an IDE that simply opens the files
+    ("Παράδειγμα 2: integer.py") and an IDE that simply opens the files
     (string.py, boolean.py). Keying on the filename covers both, so the Greek
     heading is a bonus rather than a requirement.
     """
@@ -521,7 +569,7 @@ def _example_chunks(points, limit=8):
     for point in points:
         payload = getattr(point, "payload", None) or {}
         text = payload.get("text") or ""
-        if not text.lstrip().startswith("[on screen]"):
+        if not _is_screen_text(text):
             continue
 
         # Generic on purpose. The first version listed string/integer/float/
@@ -529,7 +577,7 @@ def _example_chunks(points, limit=8):
         # find nothing in any other course. A heading word or any source
         # filename now counts.
         heading = re.search(
-            r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌΞ±|Ξ Ξ±ΟΞ±Ξ΄ΞµΞ―Ξ³ΞΌΞ±Ο„Ξ±|Ξ†ΟƒΞΊΞ·ΟƒΞ·|Example|Examples|"
+            r"(?i)(?:Παράδειγμα|Παραδειγμα|Παραδείγματα|Άσκηση|Example|Examples|"
             r"Demo|Sample|Exercise)\s*#?\s*\d*[^\n]{0,50}",
             text,
         )
@@ -599,6 +647,93 @@ def _signature_distance(left, right) -> float:
         return 1.0
     changed = (abs(left - right) > 14).mean()
     return float(changed)
+
+
+def _video_file_key(video_id: str) -> str | None:
+    """The object key of a video's playable file, from the registry."""
+    record = video_registry.get(video_id) or {}
+    key = record.get("file_key")
+    if isinstance(key, str) and key:
+        return key
+    keys = record.get("file_keys") or {}
+    values = list(keys.values()) if isinstance(keys, dict) else list(keys or [])
+    values = [value for value in values if isinstance(value, str) and value]
+    for value in values:
+        if value.lower().endswith((".mp4", ".mkv", ".webm", ".mov")):
+            return value
+    return values[0] if values else None
+
+
+def _index_frames(video_id: str, file_key: str, duration: float, language: str = "Greek") -> int:
+    """Index what the screen shows, one edge picture at a time, read twice.
+
+    Cloudflare hands back the JPEG for any second of the recording, so nothing
+    is decoded here. Each frame is then read by two services: Gemini says what
+    the screen is, Document AI says what it says. The lines join the transcript
+    in the same text index, each carrying the moment it was on screen, so an
+    answer can show the reader the code verbatim instead of paraphrasing it.
+    """
+    frames = frame_index.sample(file_key, duration)
+    if not frames:
+        return 0
+
+    segments = gemini_video.screen_segments_from_frames(frames, duration, language)
+    if not segments:
+        return 0
+
+    vectors = create_embeddings_from_transcript({"segments": segments})
+    # The flag is what the second search filters on: it is cheaper and more
+    # reliable than matching the label text in every candidate.
+    store_text_embeddings(
+        video_id, vectors, id_prefix="screen", extra_payload={"kind": "screen"}
+    )
+    print(f"[Frames] {len(segments)} screen segments indexed for {video_id}")
+    return len(segments)
+
+
+def _start_screen_pass(video_id: str, file_key: str, segments: list) -> None:
+    """Read the screen in the background, after the upload has been handed over.
+
+    Reading what is on screen costs a model round trip the transcript does not
+    need, so it runs on a thread: the screen text joins the index while the
+    reader is already typing.
+
+    The frames come from the edge (frame_index). Gemini reading the whole
+    recording is the fallback for when the transformations are not available.
+    """
+    if not file_key:
+        return
+
+    duration = 0.0
+    for segment in reversed(segments or []):
+        end = segment.get("end") if isinstance(segment, dict) else None
+        if isinstance(end, (int, float)) and end > 0:
+            duration = float(end)
+            break
+
+    # The description is written in the language of the lecture, and the
+    # transcript is the only thing here that knows what that is.
+    language = "Greek"
+    spoken = " ".join(
+        (segment.get("text") or "") for segment in (segments or [])[:40] if isinstance(segment, dict)
+    )
+    if spoken.strip():
+        language = _detect_transcript_language(spoken)
+
+    if frame_index.configured():
+        work = lambda: _index_frames(video_id, file_key, duration, language)  # noqa: E731
+    elif gemini_video.configured():
+        work = lambda: _index_screen_log(video_id, file_key, duration)  # noqa: E731
+    else:
+        return
+
+    def run():
+        try:
+            work()
+        except Exception as screen_error:  # noqa: BLE001 - never fail an upload for this
+            print(f"[Screen] skipped for {video_id}: {screen_error}")
+
+    threading.Thread(target=run, name=f"screen-{video_id}", daemon=True).start()
 
 
 def _index_screen_log(video_id: str, file_key: str, duration: float = 0.0) -> int:
@@ -712,8 +847,299 @@ def _build_digests(segments, video_id, window_sec=300.0):
 def _asks_for_examples(question: str) -> bool:
     """True when the question is about the worked examples."""
     return bool(
-        re.search(r"(?i)Ο€Ξ±ΟΞ±Ξ΄ΞµΞ―Ξ³ΞΌΞ±|Ο€Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌ|examples?|Ο€Ξ±ΟΞ±Ξ΄ΞµΞΉΞ³ΞΌΞ±Ο„", question or "")
+        re.search(r"(?i)παραδείγμα|παραδειγμ|examples?|παραδειγματ", question or "")
     )
+
+
+def _is_example_segment(point) -> bool:
+    """True for a segment that carries a worked example or on-screen material.
+
+    Summaries used to sample the transcript evenly, which is the right way to fit
+    a long recording into a context window and the wrong way to keep examples: an
+    example that happened to fall between two samples disappeared, and the reader
+    saw a summary of a lecture they had watched without the one thing they were
+    looking for. These segments are kept whole and the fill goes around them.
+    """
+    payload = getattr(point, "payload", None) or {}
+    text = (payload.get("text") or "")
+    if not text.strip():
+        return False
+    lowered = text.lower()
+    if "οθόνη" in lowered or "on screen" in lowered:
+        return True
+    return bool(
+        re.search(
+            r"παράδειγμα|παραδειγμ|examples?\b|for example|π\.χ\.",
+            lowered,
+            re.IGNORECASE,
+        )
+    )
+
+
+_EXAMPLES_BLOCK_RE = re.compile(r"```json\s*(\[.*?\])\s*```", re.S | re.I)
+
+
+def _salvage_objects(text: str) -> list:
+    """Every complete {...} in a cut or doubled JSON block."""
+    decoder = json.JSONDecoder()
+    found = []
+    index = text.find("{")
+    while index != -1:
+        try:
+            value, end = decoder.raw_decode(text[index:])
+        except ValueError:
+            index = text.find("{", index + 1)
+            continue
+        if isinstance(value, dict):
+            found.append(value)
+        index = text.find("{", index + end)
+    return found
+
+
+_CODE_LINE_RE = re.compile(
+    r"^\s*(?:print\(|[A-Za-z_][\w.]*\s*=|for\s|while\s|if\s|def\s|class\s|import\s|from\s)"
+)
+
+
+def _codes_in(text: str) -> str:
+    """The lines of a segment that are code, joined, deduplicated."""
+    seen = []
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if not stripped or not _CODE_LINE_RE.match(stripped):
+            continue
+        if stripped not in seen:
+            seen.append(stripped)
+    return "\n".join(seen[:8])
+
+
+def _same_code(left: str, right: str) -> bool:
+    def flat(value):
+        return re.sub(r"[\s\"']", "", str(value or "").lower())
+
+    a, b = flat(left), flat(right)
+    return bool(a) and bool(b) and (a in b or b in a)
+
+
+def _code_blocks(text: str) -> list[str]:
+    """The separate code blocks in a segment's text.
+
+    One slide often carries two different examples with prose between them, and
+    joining every code line into one string merged them: a reader saw four lines
+    under one heading and could not tell where the first example ended. A block
+    ends when a line of prose interrupts it.
+    """
+    blocks = []
+    current = []
+    for line in str(text or "").splitlines():
+        stripped = line.strip()
+        if stripped and _CODE_LINE_RE.match(stripped):
+            current.append(stripped)
+            continue
+        if current:
+            blocks.append(current)
+            current = []
+    if current:
+        blocks.append(current)
+
+    seen = []
+    out = []
+    for block in blocks:
+        code = "\n".join(block[:12])
+        key = code.replace(" ", "").lower()
+        if key in seen:
+            continue
+        seen.append(key)
+        out.append(code)
+    return out
+
+
+_LEAD_LABEL_RE = re.compile(
+    r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b(?:\s*/\s*on screen)?\s*:?)",
+    re.IGNORECASE,
+)
+
+
+def _clean_detail(text: str) -> str:
+    """One readable line out of a screen segment.
+
+    The screen segments start with "[0:00] Οθόνη:" (or the older "[on screen]")
+    and then the whole slide, which is not a sentence about the example. This
+    drops the label, drops the OCR dump underneath it, and keeps the beginning of
+    what the frame actually shows.
+    """
+    cleaned = _LEAD_LABEL_RE.sub("", str(text or ""))
+    cleaned = cleaned.split("\nShown:")[0]
+    cleaned = " ".join(cleaned.split())
+    if len(cleaned) > 100:
+        cut = cleaned.rfind(" ", 0, 100)
+        cleaned = cleaned[: cut if cut > 40 else 100] + "…"
+    return cleaned
+
+
+def _title_for_code(code: str) -> str:
+    """A short, stable name for a code block, taken from the code itself.
+
+    Two examples that start with the same print would otherwise carry the same
+    title, so the number of lines is part of the name: five lines of three prints
+    is a different example from two lines of one print.
+    """
+    lines = [line.strip() for line in (code or "").splitlines() if line.strip()]
+    first = lines[0] if lines else ""
+    match = re.match(r"print\(\s*[\"']([^\"']{0,40})[\"']", first)
+    name = f"print «{match.group(1)}»" if match else (first[:48] or "παράδειγμα")
+    if len(lines) > 1:
+        name += f" · {len(lines)} γραμμές"
+    return name
+
+
+def _stamp_seconds(stamp: str) -> int:
+    parts = str(stamp or "").split(":")
+    try:
+        numbers = [int(part) for part in parts if part.strip().isdigit()]
+    except ValueError:
+        return 10**6
+    if len(numbers) == 2:
+        return numbers[0] * 60 + numbers[1]
+    if len(numbers) == 1:
+        return numbers[0]
+    return 10**6
+
+
+def _examples_from_material(material: list, labels: list, limit: int = 12) -> list:
+    """The examples list, built from the segments themselves.
+
+    Letting the model decide the membership made two runs of the same summary
+    disagree -- three examples one time, five the next -- because the prose had
+    already named some of them and the array is written by the same model that
+    wrote the prose. The segments are the fixed thing: every kept segment whose
+    text contains code is an example, deduplicated by the code itself and ordered
+    by its second. The model is used for what it is good at, the title and the one
+    sentence, matched back to the segment by that same code.
+    """
+    rows = []
+    codes = []
+    for point in material or []:
+        payload = getattr(point, "payload", None) or {}
+        start = payload.get("start")
+        if not isinstance(start, (int, float)):
+            window = payload.get("timestamp")
+            if isinstance(window, (list, tuple)) and window:
+                start = window[0]
+        if not isinstance(start, (int, float)):
+            # The segment's own label carries the second: "[3:08] Οθόνη ...".
+            found = re.match(r"\s*\[(\d{1,2}):(\d{2})\]", payload.get("text") or "")
+            if found:
+                start = int(found.group(1)) * 60 + int(found.group(2))
+        # A zero is not a timestamp, it is a segment indexed before the times were
+        # kept: saying "0:00" for the fourth example would be a lie.
+        stamp = (
+            f"{int(start) // 60}:{int(start) % 60:02d}"
+            if isinstance(start, (int, float)) and start > 0
+            else ""
+        )
+        for code in _code_blocks(payload.get("text") or ""):
+            key = code.replace(" ", "").lower()
+            if key in codes:
+                continue
+            codes.append(key)
+            # The model's own wording is not used here on purpose. Two runs of the
+            # same summary described the same example in two different sentences,
+            # so the list read differently every time even when it held the same
+            # examples. The list is built from the segments, and a list built from
+            # the same segments says the same thing tomorrow.
+            label = {}
+            title = " ".join(str(label.get("title") or "").split()) or _title_for_code(code)
+            detail = " ".join(str(label.get("detail") or "").split()) or _clean_detail(
+                payload.get("text") or ""
+            )
+            rows.append({"t": stamp, "title": title, "detail": detail, "code": code})
+
+    rows.sort(key=lambda item: _stamp_seconds(item.get("t")))
+    return rows[:limit]
+
+
+def _render_examples(answer: str, language: str = "Greek", material: list | None = None) -> str:
+    """Render the examples list ourselves, from the array the model returns.
+
+    The model finds the examples well and formats them inconsistently: one reply
+    numbered them, the next repeated half in the prose, the next left the third
+    out because the slide was crowded. So it is asked for data, not styling: a
+    JSON array of {t, title, detail, code}. The numbered list, its order and its
+    punctuation are produced here.
+
+    A reply that runs out of budget mid-array is handled too: the complete
+    objects are salvaged, and every json block is removed from the prose whether
+    it parsed or not, because a reader must never see the raw array -- that is
+    what the second summary did, twice, when the continuation started it again.
+    """
+    text = answer or ""
+    blocks = list(_EXAMPLES_BLOCK_RE.finditer(text))
+    items = []
+    for block in blocks:
+        try:
+            parsed = json.loads(block.group(1))
+        except ValueError:
+            continue
+        if isinstance(parsed, list) and parsed:
+            items = [item for item in parsed if isinstance(item, dict)]
+            break
+    if not items:
+        for block in blocks:
+            items.extend(_salvage_objects(block.group(1)))
+
+    # Unique by second and code: a continuation can repeat the array from the top.
+    unique = []
+    seen = set()
+    for item in items:
+        key = (str(item.get("t") or ""), str(item.get("code") or "")[:80])
+        if key in seen:
+            continue
+        seen.add(key)
+        unique.append(item)
+    items = unique
+
+    if material:
+        # The segments decide who is in the list; the model only labels them.
+        built = _examples_from_material(material, items)
+        if built:
+            items = built
+
+    # Every block goes, even the ones that did not parse, and an unterminated one
+    # at the end of the reply goes with them.
+    prose = _EXAMPLES_BLOCK_RE.sub("", text)
+    unterminated = prose.find("```json")
+    if unterminated != -1:
+        prose = prose[:unterminated]
+    prose = prose.rstrip()
+
+    if not items:
+        return prose
+
+    rows = []
+    for index, item in enumerate(items, start=1):
+        title = " ".join(str(item.get("title") or "").split())
+        detail = " ".join(str(item.get("detail") or "").split())
+        code = str(item.get("code") or "").strip()
+        stamp = str(item.get("t") or "").strip()
+        if not title and not code:
+            continue
+        heading = f"**{index}.** "
+        if stamp:
+            heading += f"`{stamp}` — "
+        heading += f"**{title or 'Παράδειγμα'}**"
+        row = heading
+        if detail:
+            row += f"\n{detail}"
+        if code:
+            row += "\n\n```\n" + code + "\n```"
+        rows.append(row)
+
+    if not rows:
+        return prose
+
+    heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
+    return f"{prose}\n\n## {heading}\n\n" + "\n\n".join(rows) + "\n"
 
 
 def _append_on_screen_examples(candidates, segments, limit=8):
@@ -733,11 +1159,11 @@ def _append_on_screen_examples(candidates, segments, limit=8):
     for point in segments:
         payload = getattr(point, "payload", None) or {}
         text = payload.get("text") or ""
-        if not text.lstrip().startswith("[on screen]"):
+        if not _is_screen_text(text):
             continue
         if not _OCR_EXAMPLE_RE.search(text):
             continue
-        headings = len(re.findall(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d", text))
+        headings = len(re.findall(r"(?i)(?:Παράδειγμα|Example)\s*\d", text))
         if headings > 1 or len(text) > 420:
             continue
         if str(getattr(point, "id", "")) in existing:
@@ -748,7 +1174,7 @@ def _append_on_screen_examples(candidates, segments, limit=8):
     # same code also match, and they crowd out the labelled ones.
     headed = [
         item for item in usable
-        if re.search(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d", item[0])
+        if re.search(r"(?i)(?:Παράδειγμα|Example)\s*\d", item[0])
     ]
     if len(headed) >= 2:
         usable = headed
@@ -759,7 +1185,7 @@ def _append_on_screen_examples(candidates, segments, limit=8):
     for text, point in usable:
         if added >= limit:
             break
-        match = re.search(r"(?i)(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example)\s*\d[^\n]{0,40}", text)
+        match = re.search(r"(?i)(?:Παράδειγμα|Example)\s*\d[^\n]{0,40}", text)
         key = re.sub(r"\s+", " ", match.group(0)).strip().lower() if match else None
         if key and key in seen_headings:
             continue
@@ -897,7 +1323,7 @@ def _ocr_example_timestamps(points, limit=8):
         start = payload.get("start")
         if not isinstance(start, (int, float)):
             continue
-        if not text.lstrip().startswith("[on screen]"):
+        if not _is_screen_text(text):
             continue
         if not _OCR_EXAMPLE_RE.search(text):
             continue
@@ -966,6 +1392,19 @@ def _context_segment_starts(segments) -> list[float]:
     return sorted(set(starts))
 
 
+def _context_screen_spans(segments) -> list[tuple[float, float]]:
+    """The stretches of the video during which something was on screen."""
+    spans = []
+    for segment in segments or []:
+        payload = getattr(segment, "payload", None) or {}
+        if not _is_screen_payload(payload):
+            continue
+        start, end = payload.get("start"), payload.get("end")
+        if isinstance(start, (int, float)) and isinstance(end, (int, float)) and end > start:
+            spans.append((float(start), float(end)))
+    return spans
+
+
 def _enforce_citations(
     answer: str,
     segments,
@@ -987,6 +1426,7 @@ def _enforce_citations(
     Returns (answer, kept, dropped, used_fallback).
     """
     starts = _context_segment_starts(segments)
+    screen_spans = _context_screen_spans(segments)
     kept = 0
     dropped = 0
 
@@ -1001,6 +1441,15 @@ def _enforce_citations(
                 if abs(nearest - requested) <= tolerance:
                     kept += 1
                     return f"`{_mmss(nearest)}`"
+            # A screen segment runs for as long as the slide was up, and only its
+            # first second is a segment start. "What was on screen at 1:30" is a
+            # real moment even though no segment begins there: the picture the
+            # answer is about is genuinely on screen at that second, so the
+            # citation is kept as it stands.
+            for begin, end in screen_spans:
+                if begin <= requested <= end:
+                    kept += 1
+                    return f"`{_mmss(requested)}`"
             dropped += 1
             return ""
 
@@ -1168,7 +1617,8 @@ def _ensure_text_artifacts(video_id: str | None):
         if _text_vectors_for(video_id or "current") > 0:
             return transcript_data, None
         embeddings = create_embeddings_from_transcript(transcript_data)
-        _update_shared_json(EMBEDDINGS_PATH, embeddings, video_id or "current")
+        if EMBEDDINGS_SIDECAR:
+            _update_shared_json(EMBEDDINGS_PATH, embeddings, video_id or "current")
         store_text_embeddings(video_id or "current", embeddings)
         return transcript_data, embeddings
 
@@ -1182,7 +1632,8 @@ def _ensure_text_artifacts(video_id: str | None):
     if transcript_for_json.get("segments"):
         _update_shared_json(TRANSCRIPTS_PATH, transcript_for_json, uploaded_video.stem)
     if embeddings:
-        _update_shared_json(EMBEDDINGS_PATH, embeddings, uploaded_video.stem)
+        if EMBEDDINGS_SIDECAR:
+            _update_shared_json(EMBEDDINGS_PATH, embeddings, uploaded_video.stem)
 
     return transcript_for_json, embeddings
 
@@ -1218,6 +1669,15 @@ NORMALIZED_DIR.mkdir(parents=True, exist_ok=True)
 # after each video's title.
 TRANSCRIPTS_PATH = AUDIO_DIR / "output.json"
 EMBEDDINGS_PATH = AUDIO_DIR / "output_embeddings.json"
+# The sidecar is written for inspection only: retrieval reads Qdrant. Keeping it
+# costs a load-and-rewrite of a hundred megabytes for every upload, which is ten
+# seconds of a pipeline that has nothing else slow left in it.
+EMBEDDINGS_SIDECAR = (os.getenv("EMBEDDINGS_SIDECAR", "0") or "0").strip().lower() not in (
+    "0",
+    "false",
+    "no",
+    "off",
+)
 
 CURRENT_VIDEO_ID = _initialize_current_video_id()
 
@@ -1338,7 +1798,7 @@ def debug_segments(video_id: str | None = None):
             "start": payload.get("start"),
             "end": payload.get("end"),
             "text": (payload.get("text") or "")[:300],
-            "on_screen": (payload.get("text") or "").lstrip().startswith("[on screen]"),
+            "on_screen": _is_screen_payload(payload),
         })
     rows.sort(key=lambda row: row["start"] if isinstance(row["start"], (int, float)) else 0)
     return {"video_id": target, "count": len(rows), "segments": rows}
@@ -1837,10 +2297,7 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
             # OCR runs here: the recording goes up, a timestamped log comes back,
             # and it is indexed as text beside the transcript. A failure at this
             # step costs the visual answers and nothing else.
-            try:
-                _index_screen_log(vid, file_key or "", 0.0)
-            except Exception as screen_error:  # noqa: BLE001 - never fail an upload for this
-                print(f"[Screen] skipped for {vid}: {screen_error}")
+            _start_screen_pass(vid, file_key or "", transcript_for_json.get("segments") or [])
 
             if job_id:
                 _set_job_status(job_id, stage="embedding_text", progress=90)
@@ -1853,16 +2310,16 @@ def _run_audio_pipeline(video_path, output_audio: Path, job_id=None, video_id: s
     return transcript_for_json, embeddings, transcript_error
 
 
-# A lecture announces a concept before it explains one: "Ο„ΞΉ ΞµΞ―Ξ½Ξ±ΞΉ X", "Ξ΄Ξ·Ξ»Ξ±Ξ΄Ξ®",
-# "Ξ³ΞΉΞ± Ο€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±", "ΞΈΞ± Ξ΄ΞΏΟΞΌΞµ". Those phrases mark the moments a learner would
+# A lecture announces a concept before it explains one: "τι είναι X", "δηλαδή",
+# "για παράδειγμα", "θα δούμε". Those phrases mark the moments a learner would
 # want a still for, which is a different set from the frames a pixel-difference
 # detector picks -- on a slide lecture the biggest visual change is usually an
 # annotation appearing, so scene selection reliably keeps the red underlines and
 # drops the definitions.
 _CONCEPT_MARKERS = [
-    r"\bΟ„ΞΉ Ξµ(Ξ―|ΞΉ)Ξ½Ξ±ΞΉ\b", r"\bΞΏΟΞ―Ξ¶ΞµΟ„", r"\bΞΏΟΞΉΟƒΞΌ", r"\bΞ΄Ξ·Ξ»Ξ±Ξ΄(Ξ®|Ξ·)\b",
-    r"\bΞ³ΞΉΞ± Ο€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±\b", r"\bΟ€Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±\b", r"\bΞ±Ο‚ Ο€ΞΏΟΞΌΞµ\b",
-    r"\bΞΈΞ± Ξ΄ΞΏΟΞΌΞµ\b", r"\bΟ„ΟΟΞ± ΞΈΞ±\b", r"\bΞΌΞ¬ΞΈΞ±ΞΌΞµ\b", r"\bΟ€ΟΟΟƒΞµΞΎ",
+    r"\bτι ε(ί|ι)ναι\b", r"\bορίζετ", r"\bορισμ", r"\bδηλαδ(ή|η)\b",
+    r"\bγια παράδειγμα\b", r"\bπαράδειγμα\b", r"\bας πούμε\b",
+    r"\bθα δούμε\b", r"\bτώρα θα\b", r"\bμάθαμε\b", r"\bπρόσεξ",
     r"\bwhat is\b", r"\bdefinition\b", r"\bfor example\b",
 ]
 _CONCEPT_PATTERN = re.compile("|".join(_CONCEPT_MARKERS), re.IGNORECASE)
@@ -1893,7 +2350,7 @@ def _concept_moments(segments, min_gap_sec=20.0, limit=40):
 
 
 _EXAMPLE_HEADING_RE = re.compile(
-    r"(?i)(?=^\s*#?\s*(?:Ξ Ξ±ΟΞ¬Ξ΄ΞµΞΉΞ³ΞΌΞ±|Example|Ξ Ξ‘Ξ΅Ξ‘Ξ”Ξ•Ξ™Ξ“ΞΞ‘)\s+\d+)", re.MULTILINE
+    r"(?i)(?=^\s*#?\s*(?:Παράδειγμα|Example|ΠΑΡΑΔΕΙΓΜΑ)\s+\d+)", re.MULTILINE
 )
 
 
@@ -2497,6 +2954,15 @@ UPLOAD_PART_BYTES = int(float(os.getenv("UPLOAD_PART_MB", "16") or "16") * 1024 
 UPLOAD_PART_LIMIT = UPLOAD_PART_BYTES + 1024 * 1024
 MAX_UPLOAD_PARTS = 8192
 
+# The direct path: the browser PUTs each part to R2 itself, so this server sees
+# only a handful of tiny JSON requests. Parts are larger (32 MB) and go four at a
+# time, which is what turns a lecture upload from a serial crawl into a
+# bandwidth-bound transfer. The signed URLs are short-lived on purpose -- they
+# are requested while the upload runs, never stored.
+UPLOAD_DIRECT_PART_BYTES = int(float(os.getenv("UPLOAD_DIRECT_PART_MB", "32") or "32") * 1024 * 1024)
+UPLOAD_DIRECT_URL_TTL = int(float(os.getenv("UPLOAD_DIRECT_URL_TTL", "3600") or "3600"))
+MAX_DIRECT_PART_LOOKAHEAD = 16
+
 
 class UploadCreateRequest(BaseModel):
     file_name: str
@@ -2509,8 +2975,14 @@ class UploadCompleteRequest(BaseModel):
     parts: list[dict] | None = None
 
 
+class UploadDirectCompleteRequest(BaseModel):
+    upload_id: str
+    parts: list[dict]
+
+
 class UploadAbortRequest(BaseModel):
     upload_id: str
+
 
 
 def _upload_session_path(upload_id: str) -> Path:
@@ -2742,6 +3214,198 @@ async def api_upload_progress(upload_id: str, request: Request):
         "part_size": UPLOAD_PART_BYTES,
         "parts": sorted(int(entry["part"]) for entry in session.get("parts", [])),
     }
+
+
+@app.post("/api/upload/direct/create")
+async def api_upload_direct_create(req: UploadCreateRequest, request: Request):
+    """Open an upload the browser will finish by itself.
+
+    Nothing is uploaded here. This reserves a key in the bucket and returns the
+    handle the client uses to ask for part URLs -- so the video goes from the
+    reader's machine to R2 without a byte of it landing on this server.
+    """
+    user_id = _current_user(request)
+    if not (req.file_name or "").strip():
+        raise HTTPException(status_code=400, detail="Missing file name")
+    size = int(req.size or 0)
+    if size and size > MAX_VIDEO_BYTES:
+        raise HTTPException(
+            status_code=413,
+            detail=f"Recording is larger than {MAX_VIDEO_BYTES // (1024 ** 3)} GB",
+        )
+    try:
+        prefix = user_scope.directory("videos", user_id)
+    except (ValueError, RuntimeError) as scope_error:
+        raise HTTPException(status_code=503, detail=str(scope_error))
+    try:
+        opened = await run_in_threadpool(
+            r2_service.create_multipart_upload,
+            req.file_name,
+            req.content_type,
+            prefix,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+    handle = uuid.uuid4().hex
+    part_size = UPLOAD_DIRECT_PART_BYTES
+    _save_upload_session(
+        {
+            "upload_id": handle,
+            "r2_upload_id": opened["upload_id"],
+            "file_key": opened["file_key"],
+            "content_type": opened["content_type"],
+            "file_name": req.file_name,
+            "size": size,
+            "owner_id": user_id,
+            "created_at": time.time(),
+            "direct": True,
+            "part_size": part_size,
+            "parts": [],
+        }
+    )
+    return {
+        "upload_id": handle,
+        "file_key": opened["file_key"],
+        "part_size": part_size,
+        "part_count": math.ceil(size / part_size) if size else 0,
+        "expires_in": UPLOAD_DIRECT_URL_TTL,
+    }
+
+
+@app.get("/api/upload/direct/parts")
+async def api_upload_direct_parts(
+    request: Request,
+    upload_id: str,
+    from_part: int = Query(1, alias="from", ge=1, le=10000),
+    count: int = Query(4, ge=1, le=MAX_DIRECT_PART_LOOKAHEAD),
+):
+    """Sign the next few parts, and nothing else.
+
+    Only the part numbers asked for are signed, so the browser can never write
+    outside its own upload. The URLs are short-lived: the client asks for them
+    while the transfer runs instead of holding a thousand links up front.
+    """
+    user_id = _current_user(request)
+    session = _load_upload_session(upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if not session.get("direct"):
+        raise HTTPException(status_code=400, detail="This upload is not sent from the browser")
+
+    size = int(session.get("size") or 0)
+    part_size = int(session.get("part_size") or UPLOAD_DIRECT_PART_BYTES)
+    total = math.ceil(size / part_size) if size else 0
+    last = from_part + count - 1
+    if total and last > total:
+        last = total
+    if last < from_part:
+        return {"upload_id": upload_id, "part_size": part_size, "parts": []}
+
+    try:
+        signed = await run_in_threadpool(
+            r2_service.presign_upload_parts,
+            session["file_key"],
+            session.get("r2_upload_id") or "",
+            list(range(from_part, last + 1)),
+            UPLOAD_DIRECT_URL_TTL,
+        )
+    except ValueError as error:
+        raise HTTPException(status_code=400, detail=str(error))
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+    return {"upload_id": upload_id, "part_size": part_size, "parts": signed}
+
+
+@app.post("/api/upload/direct/complete")
+async def api_upload_direct_complete(req: UploadDirectCompleteRequest, request: Request):
+    """Close the upload with the ETags the browser collected, then analyse it."""
+    user_id = _current_user(request)
+    session = _load_upload_session(req.upload_id)
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    if not session.get("direct"):
+        raise HTTPException(status_code=400, detail="This upload is not sent from the browser")
+
+    parts = []
+    for entry in req.parts or []:
+        try:
+            number = int(entry.get("part"))
+        except (TypeError, ValueError):
+            raise HTTPException(status_code=400, detail="A part number is not a number")
+        # The bucket wants the ETag quoted; browsers hand it over with the quotes
+        # on some platforms and without them on others.
+        etag = str(entry.get("etag") or "").strip().strip('"')
+        if not etag or len(etag) > 200:
+            raise HTTPException(status_code=400, detail=f"Part {number} arrived without an ETag")
+        parts.append({"part": number, "etag": f'"{etag}"'})
+    if not parts:
+        raise HTTPException(status_code=400, detail="No parts arrived for this upload")
+    if len(parts) > MAX_UPLOAD_PARTS:
+        raise HTTPException(status_code=400, detail="Too many parts")
+
+    size = int(session.get("size") or 0)
+    part_size = int(session.get("part_size") or UPLOAD_DIRECT_PART_BYTES)
+    expected = math.ceil(size / part_size) if size else 0
+    if expected and len(parts) != expected:
+        raise HTTPException(
+            status_code=400,
+            detail=f"Parts are missing: {len(parts)} of {expected} arrived",
+        )
+
+    try:
+        await run_in_threadpool(
+            r2_service.complete_multipart_upload,
+            session["file_key"],
+            session.get("r2_upload_id") or "",
+            parts,
+        )
+    except RuntimeError as error:
+        raise HTTPException(status_code=502, detail=str(error))
+
+    # The browser promised a size, so check the bucket agrees. A part that
+    # silently went missing would otherwise surface much later, as a lecture
+    # that transcribes to silence.
+    if size:
+        stored = await run_in_threadpool(r2_service.object_size, session["file_key"])
+        if stored is not None and stored != size:
+            print(f"[Upload] direct upload landed {stored} bytes, expected {size}")
+            await run_in_threadpool(r2_service.delete_object, session["file_key"])
+            _drop_upload_session(req.upload_id)
+            raise HTTPException(
+                status_code=502,
+                detail=(
+                    f"The file arrived short ({stored} of {size} bytes). "
+                    "Sending it again through the server."
+                ),
+            )
+
+    _drop_upload_session(req.upload_id)
+    return _start_video_job(user_id, session["file_key"], session.get("file_name") or "video.mp4")
+
+
+@app.post("/api/upload/direct/abort")
+async def api_upload_direct_abort(req: UploadAbortRequest, request: Request):
+    """Stop a direct upload, so the parts already in the bucket stop costing."""
+    user_id = _current_user(request)
+    try:
+        session = _load_upload_session(req.upload_id)
+    except HTTPException:
+        # Aborting a session that is already gone is a success, not an error the
+        # browser has to explain away.
+        return {"ok": True}
+    if session.get("owner_id") != user_id:
+        raise HTTPException(status_code=404, detail="Upload not found")
+    await run_in_threadpool(
+        r2_service.abort_multipart_upload,
+        session["file_key"],
+        session.get("r2_upload_id") or "",
+    )
+    _drop_upload_session(req.upload_id)
+    return {"ok": True}
+
 
 
 @app.post('/uploadfile/')
@@ -3366,8 +4030,13 @@ def _process_r2_video_job(job_id, file_key, display_name, video_id, start_time, 
                 print(f"[Frames] visual pass failed: {visual_error}")
 
         local_copy = None
-        audio_ok = output_audio is not None and Path(output_audio).exists()
-        if transcript_error or not audio_ok or not transcript_for_json.get("segments"):
+        # What the rest of the pipeline needs is a transcript, not a WAV on disk.
+        # The edge route and the direct-Groq route produce no WAV at all, so
+        # asking whether one exists sent every video into the fallback: the whole
+        # object was downloaded from R2 and the same lecture was transcribed a
+        # second time, by the local path, for nothing.
+        have_transcript = bool((transcript_for_json or {}).get("segments"))
+        if transcript_error or not have_transcript:
             # Fallback: pull the object from R2 once and process it locally,
             # exactly like a classic upload. The copy goes to the system temp
             # dir and is deleted in the finally below -- the video itself never
@@ -3417,7 +4086,8 @@ def _process_r2_video_job(job_id, file_key, display_name, video_id, start_time, 
         _set_job_status(job_id, status="processing", stage="finalizing", progress=95)
 
         _update_shared_json(TRANSCRIPTS_PATH, transcript_for_json, video_id)
-        _update_shared_json(EMBEDDINGS_PATH, embeddings, video_id)
+        if EMBEDDINGS_SIDECAR:
+            _update_shared_json(EMBEDDINGS_PATH, embeddings, video_id)
 
         total_time_sec = time.perf_counter() - start_time
 
@@ -3531,11 +4201,25 @@ def _ask_impl(req: Question):
             if transcript_text:
                 answer_language = _detect_transcript_language(transcript_text)
 
-            # Cap at 120 segments so we stay within context window; they are
-            # already sorted chronologically so even-spacing gives coverage.
-            if len(all_segments) > 120:
-                step = len(all_segments) / 120
-                all_segments = [all_segments[int(i * step)] for i in range(120)]
+            # A summary that skips an example is the one thing a reader will
+            # notice, so the examples are never sampled away: every segment that
+            # carries a worked example, a demonstration or on-screen text is kept
+            # whole, and the evenly spaced fill goes around them.
+            material = [p for p in all_segments if _is_example_segment(p)]
+            rest = [p for p in all_segments if not _is_example_segment(p)]
+            budget = max(120, len(material) + 40)
+            room = max(0, budget - len(material))
+            if len(rest) > room:
+                step = len(rest) / max(1, room)
+                rest = [rest[int(index * step)] for index in range(room)] if room else []
+            all_segments = sorted(
+                material + rest,
+                key=lambda p: (p.payload.get("start") or 0, p.payload.get("end") or 0),
+            )
+            print(
+                f"[Summary] {len(material)} example/screen segments kept, "
+                f"{len(all_segments)} total"
+            )
 
             text_results = all_segments
             sorted_results = all_segments
@@ -3544,6 +4228,23 @@ def _ask_impl(req: Question):
             query_embedding = embed_query(question)
             all_points = []
             text_results = search_text(query_embedding, limit=12, video_id=current_video_id)
+
+            # The screen gets its own search. A question about a slide, a piece of
+            # code or a diagram is answered by what was on screen, and screen
+            # segments are a small minority of the index: inside the general
+            # search they are outvoted by a dozen transcript lines about the same
+            # subject that happen to be worded closer to the question. Search them
+            # alone and the slide the question is about is always found; the hits
+            # go to the front of the context, ahead of the speech.
+            screen_results = []
+            try:
+                screen_results = search_text(
+                    query_embedding, limit=4, video_id=current_video_id, kind="screen"
+                )
+            except Exception as screen_error:  # noqa: BLE001 - the transcript still answers
+                print(f"[Retrieval] screen search skipped: {screen_error}")
+            if screen_results:
+                print(f"[Retrieval] {len(screen_results)} screen segments for the question")
 
             # A question that names a second is a lookup, not a similarity
             # search: "what was on screen at 03:55" must land on the segment
@@ -3602,6 +4303,14 @@ def _ask_impl(req: Question):
             context_candidates = [
                 r for r in text_results if r.score >= CONTEXT_MIN_SCORE
             ] or text_results[:4]
+            # Screen first, then speech. The score gate above belongs to the
+            # transcript: a screen hit came from its own search and its score is
+            # not comparable with a transcript score, so it is not filtered here.
+            if screen_results:
+                known = {str(r.id) for r in context_candidates}
+                context_candidates = [
+                    r for r in screen_results if str(r.id) not in known
+                ] + context_candidates
             # The second the reader named outranks the semantic filter: a
             # scroll has no similarity score, but it is an exact hit on the
             # moment they asked about, so it goes to the front of the context.
@@ -3631,21 +4340,31 @@ def _ask_impl(req: Question):
             minutes, secs = divmod(int(seconds), 60)
             return f"{minutes}:{secs:02d}"
 
-        # On-screen text is labelled WITHOUT a time on purpose. Its timestamp is
-        # when the slide appeared, not when the lecturer explained the thing, and
-        # a bare [mm:ss] label invited the model to cite 0:20 for every example on
-        # a slide that was visible from the start.
-        context = "\n".join(
-            (
-                # Already carries the label from _ocr_frames; re-adding it produced
-                # "[on screen] [on screen] ..." in the model's context.
-                text
-                if text.lstrip().startswith("[on screen]")
-                else f"[{_format_ts(r.payload.get('start'))}-{_format_ts(r.payload.get('end'))}] {text}"
+        # Two kinds of label, on purpose. A screen segment already carries the
+        # moment it was on screen ("[0:15] Οθόνη: ...", with the OCR text on the
+        # "Shown:" line underneath), so it is passed through untouched and put at
+        # the front: the model reads what the screen showed before it reads what
+        # was said about it. Speech keeps its "[mm:ss-mm:ss]" range label.
+        def _context_line(result) -> str:
+            text = (result.payload.get("text") or "").strip()
+            if not text:
+                return ""
+            if _is_screen_text(text):
+                return text
+            return (
+                f"[{_format_ts(result.payload.get('start'))}-"
+                f"{_format_ts(result.payload.get('end'))}] {text}"
             )
-            for r in sorted_results
-            for text in [(r.payload.get("text") or "").strip()]
-            if text
+
+        context_order = sorted(
+            sorted_results,
+            key=lambda r: (
+                0 if _is_screen_payload(r.payload) else 1,
+                r.payload.get("start") or 0,
+            ),
+        )
+        context = "\n".join(
+            line for line in (_context_line(r) for r in context_order) if line
         )
         # Lengths, never content: the transcript is the most sensitive thing
         # this app holds, and stdout lands in `docker logs` with no retention.
@@ -3663,11 +4382,15 @@ def _ask_impl(req: Question):
             # retrieval already scores well, images add cost without adding
             # answer.
             vision_images = []
-            top_context_score = max(
-                (getattr(r, "score", 0.0) for r in context_candidates), default=0.0
-            )
-            if not summary_mode and current_video_id and top_context_score < 0.55:
-                frames_dir = FRAMES_DIR / current_video_id
+            if not summary_mode and current_video_id:
+                # Every video question gets the picture. The score gate that used
+                # to sit here assumed a confident retrieval meant the answer was
+                # on solid ground, and that is exactly how a question about what
+                # is written on a slide came back with invented code: the text
+                # scored well, the screen was never looked at.
+                seconds = []
+                for match in re.finditer(r"\b(\d{1,2}):([0-5]\d)\b", question):
+                    seconds.append(float(int(match.group(1)) * 60 + int(match.group(2))))
                 ranked = sorted(
                     context_candidates,
                     key=lambda r: getattr(r, "score", 0.0),
@@ -3675,14 +4398,29 @@ def _ask_impl(req: Question):
                 )[:2]
                 for candidate in ranked:
                     start_sec = (candidate.payload or {}).get("start")
-                    if start_sec is None:
-                        continue
-                    frame = _nearest_frame(frames_dir, start_sec)
-                    if not frame:
-                        continue
-                    data_url = _frame_data_url(frames_dir / frame["file"])
-                    if data_url:
-                        vision_images.append(data_url)
+                    if isinstance(start_sec, (int, float)) and start_sec >= 0:
+                        seconds.append(float(start_sec))
+                ordered = []
+                for moment in seconds:
+                    if all(abs(moment - other) > 5 for other in ordered):
+                        ordered.append(moment)
+                seconds = ordered[:3]
+                if seconds:
+                    key = frame_index.configured() and _video_file_key(current_video_id)
+                    if key:
+                        vision_images = [
+                            url for _, url in frame_index.frames_at(key, seconds)
+                        ]
+                    if not vision_images:
+                        # No edge frames: fall back to whatever the local pass
+                        # left on disk, if it ever ran.
+                        frames_dir = FRAMES_DIR / current_video_id
+                        for start_sec in seconds:
+                            frame = _nearest_frame(frames_dir, start_sec)
+                            if frame:
+                                data_url = _frame_data_url(frames_dir / frame["file"])
+                                if data_url:
+                                    vision_images.append(data_url)
 
             if vision_images:
                 print(f"[Vision] sending {len(vision_images)} stills with the question")
@@ -3699,6 +4437,11 @@ def _ask_impl(req: Question):
         except Exception as e:
             print(f"LLM error: {e}")
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
+
+        if summary_mode:
+            # One list, in one order, every time: the model returns the examples
+            # as data and this writes the list.
+            answer = _render_examples(answer, answer_language, material)
 
         # The LLM writes inline `mm:ss` markers (in backticks) citing the
         # excerpts it was given. It paraphrases those "[mm:ss-mm:ss]" tags and
@@ -3727,23 +4470,34 @@ def _ask_impl(req: Question):
             # A summary covers the whole recording, so its moments are spread over
             # the whole timeline. Taking the first eight segments put every pill in
             # the opening two minutes of a lecture that ran for an hour.
-            span = len(sorted_results)
+            #
+            # The digest segments are dropped first: they are five-minute windows,
+            # and pointing a pill at one sends the reader to a moment the digest
+            # only summarises.
+            spreadable = [r for r in sorted_results if _citable_segment(r)]
+            span = len(spreadable)
             if span <= max_response_timestamps:
-                top_matches = list(sorted_results)
+                top_matches = list(spreadable)
             else:
                 step = span / max_response_timestamps
-                top_matches = [sorted_results[int(i * step)] for i in range(max_response_timestamps)]
+                top_matches = [spreadable[int(i * step)] for i in range(max_response_timestamps)]
         else:
             # Same score-filtered set used to build the LLM's context, so
             # badges always match what the answer was actually grounded in.
             RELEVANT_TS_MIN_SCORE = 0.30
             relevant_for_timestamps = [
-                r for r in context_candidates if getattr(r, "score", 0) >= RELEVANT_TS_MIN_SCORE
+                r
+                for r in context_candidates
+                if getattr(r, "score", 0) >= RELEVANT_TS_MIN_SCORE and _citable_segment(r)
             ]
             if not relevant_for_timestamps:
                 # Nothing cleared the bar -- fall back to the single best match
                 # instead of showing no timestamps at all.
-                best = max(context_candidates, key=lambda r: getattr(r, "score", 0), default=None)
+                best = max(
+                    (r for r in context_candidates if _citable_segment(r)),
+                    key=lambda r: getattr(r, "score", 0),
+                    default=None,
+                )
                 relevant_for_timestamps = [best] if best is not None else []
 
             # Adaptive cutoff instead of a fixed top-N: keep every match whose
@@ -3816,7 +4570,7 @@ def _ask_impl(req: Question):
                         text = (point.payload.get("text") or "").strip()
                         if not text:
                             continue
-                        if text.lstrip().startswith("[on screen]"):
+                        if _is_screen_text(text):
                             timeline_lines.append(text)
                         else:
                             timeline_lines.append(
@@ -4574,10 +5328,10 @@ def _chapter_index(chapters: list, question: str, history: list) -> int:
     if named is not None:
         return named
 
-    # "ΞΞµΟ†Ξ¬Ξ»Ξ±ΞΉΞΏ 3" / "chapter 3" is a number, not a title: the reader counted the
+    # "Κεφάλαιο 3" / "chapter 3" is a number, not a title: the reader counted the
     # chapters themselves, and the outline's third entry is the one they mean.
     counted = re.search(
-        r"(?:chapter|section|ΞΊΞµΟ†Ξ±Ξ»Ξ±ΞΉΞΏ|ΞµΞ½ΞΏΟ„Ξ·Ο„Ξ±)\s*#?\s*(\d{1,2})\b", _fold(question)
+        r"(?:chapter|section|κεφαλαιο|ενοτητα)\s*#?\s*(\d{1,2})\b", _fold(question)
     )
     if counted:
         position = int(counted.group(1)) - 1
@@ -4591,12 +5345,12 @@ def _chapter_index(chapters: list, question: str, history: list) -> int:
             "continue",
             "go on",
             "next",
-            "ΟƒΟ…Ξ½Ξ­Ο‡",
-            "ΟƒΟ…Ξ½ΞµΟ‡",
-            "ΞµΟ€ΟΞΌΞµΞ½",
-            "ΞµΟ€ΞΏΞΌΞµΞ½",
-            "Ο€Ξ±ΟΞ±ΞΊΞ¬Ο„Ο‰",
-            "Ο€Ξ±ΟΞ±ΞΊΞ±Ο„Ο‰",
+            "συνέχ",
+            "συνεχ",
+            "επόμεν",
+            "επομεν",
+            "παρακάτω",
+            "παρακατω",
         )
     ):
         for turn in reversed(history or []):
@@ -4685,7 +5439,7 @@ def _warm_document_summary(document: dict) -> None:
 
     answer_language = _document_language(document) or "English"
     question = (
-        "Ξ΄ΟΟƒΞµ ΞΌΞΉΞ± Ο€ΞµΟΞ―Ξ»Ξ·ΟΞ· Ο„ΞΏΟ… ΞµΞ³Ξ³ΟΞ¬Ο†ΞΏΟ… ΞΌΞµ Ο„Ξ± Ξ²Ξ±ΟƒΞΉΞΊΞ¬ ΟƒΞ·ΞΌΞµΞ―Ξ±"
+        "δώσε μια περίληψη του εγγράφου με τα βασικά σημεία"
         if answer_language == "Greek"
         else "give a summary of the document with the main points"
     )
@@ -5546,7 +6300,7 @@ async def api_get_document(doc_id: str, request: Request):
         "page_count": document.get("page_count"),
         "indexed_pages": document.get("indexed_pages") or [],
         "pages": document.get("pages") or [],
-        # Lets the chat label things in the document's own language ("Ξ‘Ο€Ξ¬Ξ½Ο„Ξ·ΟƒΞ·:"
+        # Lets the chat label things in the document's own language ("Απάντηση:"
         # for a Greek handout) instead of hard-coding English.
         "language": _document_language(document),
         # Direct from R2 when the bucket allows this origin, relayed by the API

@@ -101,7 +101,7 @@ def render_markdown(segments: list[dict]) -> str:
     for segment in segments:
         count = len(segment.get("observations") or [])
         lines.append(f"- **{segment.get('segment_id')}** "
-                     f"({utils.hms(segment.get('start_sec') or 0)}ΞΒ²Ξ²β€Β¬Ξ²β‚¬Β{utils.hms(segment.get('end_sec') or 0)}): "
+                     f"({utils.hms(segment.get('start_sec') or 0)}–{utils.hms(segment.get('end_sec') or 0)}): "
                      f"{count} observations")
     lines.append("")
 

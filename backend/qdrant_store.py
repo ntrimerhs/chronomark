@@ -43,8 +43,8 @@ TEXT_COLLECTION = os.getenv("TEXT_COLLECTION") or f"video_text_segments_{bert.em
 FRAME_COLLECTION = "video_frames"
 
 
-def _ensure_video_id_index(collection_name: str) -> None:
-    """Indexed payload field for the per-video filters.
+def _ensure_payload_index(collection_name: str, field_name: str) -> None:
+    """Indexed payload field for the filters this module builds.
 
     Every search/scroll filters on video_id, and a Qdrant server (unlike the
     embedded store) rejects a filtered query with
@@ -53,13 +53,17 @@ def _ensure_video_id_index(collection_name: str) -> None:
     idempotent across restarts.
     """
     info = client.get_collection(collection_name)
-    if "video_id" in (info.payload_schema or {}):
+    if field_name in (info.payload_schema or {}):
         return
     client.create_payload_index(
         collection_name=collection_name,
-        field_name="video_id",
+        field_name=field_name,
         field_schema=models.PayloadSchemaType.KEYWORD,
     )
+
+
+def _ensure_video_id_index(collection_name: str) -> None:
+    _ensure_payload_index(collection_name, "video_id")
 
 
 def ensure_collections():
@@ -86,6 +90,9 @@ def ensure_collections():
 
     _ensure_video_id_index(TEXT_COLLECTION)
     _ensure_video_id_index(FRAME_COLLECTION)
+    # Screen segments are asked about separately from the transcript ("what was
+    # on screen"), and that second search is filtered on this field.
+    _ensure_payload_index(TEXT_COLLECTION, "kind")
 
 
 def clear_collections():
@@ -193,17 +200,29 @@ def store_frame_embeddings(video_id: str, frame_results: list[dict]):
         )
 
 
-def search_text(query_embedding: list[float], limit: int = 5, video_id: str | None = None):
-    query_filter = None
+def search_text(
+    query_embedding: list[float],
+    limit: int = 5,
+    video_id: str | None = None,
+    kind: str | None = None,
+):
+    """Nearest segments. `kind` narrows it to one class of segment ("screen")."""
+    must = []
     if video_id:
-        query_filter = models.Filter(
-            must=[
-                models.FieldCondition(
-                    key="video_id",
-                    match=models.MatchValue(value=video_id),
-                )
-            ]
+        must.append(
+            models.FieldCondition(
+                key="video_id",
+                match=models.MatchValue(value=video_id),
+            )
         )
+    if kind:
+        must.append(
+            models.FieldCondition(
+                key="kind",
+                match=models.MatchValue(value=kind),
+            )
+        )
+    query_filter = models.Filter(must=must) if must else None
 
     results = client.query_points(
         collection_name=TEXT_COLLECTION,
