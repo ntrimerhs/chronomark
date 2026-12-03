@@ -20,6 +20,8 @@ import remarkMath from 'remark-math'
 import rehypeKatex from 'rehype-katex'
 import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
+import { needsChunkedUpload, uploadVideoInParts } from '../../lib/chunkedUpload.js'
+import { needsDirectUpload, uploadVideoDirect } from '../../lib/directUpload.js'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
 import DocxViewer from '../common/DocxViewer.jsx'
@@ -816,10 +818,30 @@ export default function ChatHome() {
           return
         }
 
-        const { data } = await axios.post(`${API_BASE_URL}/uploadfile/`, form, {
-          timeout: 3600000,
-          onUploadProgress,
-        })
+        // A lecture is bigger than one request should be. Best case it goes
+        // straight from this browser to the bucket, four parts at a time, and
+        // the server only signs URLs. If the bucket refuses the browser -- an
+        // origin missing from the CORS rule, a proxy that blocks the PUT -- the
+        // proxied path still carries it, more slowly but to the same place.
+        let data
+        if (needsDirectUpload(file)) {
+          try {
+            data = await uploadVideoDirect({ file, onProgress: setProgress })
+          } catch (directError) {
+            console.warn('[Upload] direct to R2 failed, going through the server', directError)
+            setProgress(0)
+            data = await uploadVideoInParts({ file, onProgress: setProgress })
+          }
+        } else if (needsChunkedUpload(file)) {
+          data = await uploadVideoInParts({ file, onProgress: setProgress })
+        } else {
+          data = (
+            await axios.post(`${API_BASE_URL}/uploadfile/`, form, {
+              timeout: 3600000,
+              onUploadProgress,
+            })
+          ).data
+        }
         setStatus('transcribing')
         await waitForJob(data.job_id)
         setProgress(100)

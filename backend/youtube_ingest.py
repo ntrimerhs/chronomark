@@ -37,7 +37,7 @@ from pathlib import Path
 from services import r2_service
 
 COOKIES_PATH = os.environ.get("YT_DLP_COOKIES", "/app/cookies.txt")
-MAX_HEIGHT = int(os.environ.get("YT_DLP_MAX_HEIGHT", "1080"))
+MAX_HEIGHT = int(os.environ.get("YT_DLP_MAX_HEIGHT", "720"))
 MIN_MUXED_HEIGHT = int(os.environ.get("YT_DLP_MIN_MUXED_HEIGHT", "720"))
 MODE = os.environ.get("YT_DLP_MODE", "auto").strip().lower()
 DISK_FLOOR_MB = int(os.environ.get("YT_DLP_DISK_FLOOR_MB", "2500"))

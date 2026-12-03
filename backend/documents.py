@@ -80,11 +80,29 @@ def documentai_available() -> bool:
     )
 
 
-def _documentai_project() -> str:
+def documentai_project() -> str:
     if DOCUMENT_AI_PROJECT:
         return DOCUMENT_AI_PROJECT
     with open(DOCUMENT_AI_CREDENTIALS, "r", encoding="utf-8") as handle:
         return json.load(handle)["project_id"]
+
+
+def documentai_token() -> str:
+    """The service-account token, for callers outside this module (frame OCR)."""
+    return _documentai_access_token()
+
+
+def forget_documentai_token() -> None:
+    """Drop the cached token so the next call mints a fresh one.
+
+    Frame OCR keeps a token for minutes and the cache can go stale while it is
+    working through a timeline of frames; the 401 is cheaper to fix here than to
+    fail the frame.
+    """
+    global _documentai_token, _documentai_token_expiry
+    with _documentai_lock:
+        _documentai_token = None
+        _documentai_token_expiry = 0.0
 
 
 def _documentai_access_token() -> str:
@@ -123,7 +141,7 @@ def _documentai_process(pdf_bytes: bytes, first_page: int) -> list:
     """One :process call for a ≤14-page PDF piece."""
     import requests
 
-    project = _documentai_project()
+    project = documentai_project()
     url = (
         f"https://{DOCUMENT_AI_LOCATION}-documentai.googleapis.com/v1/projects/"
         f"{project}/locations/{DOCUMENT_AI_LOCATION}/processors/{DOCUMENT_AI_PROCESSOR}:process"
@@ -131,7 +149,7 @@ def _documentai_process(pdf_bytes: bytes, first_page: int) -> list:
     response = requests.post(
         url,
         headers={
-            "Authorization": f"Bearer {_documentai_access_token()}",
+            "Authorization": f"Bearer {documentai_token()}",
             "Content-Type": "application/json",
         },
         json={

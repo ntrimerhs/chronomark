@@ -1,0 +1,121 @@
+# ChronoMark — context log for the next session
+
+Πού τρέχει τι
+------------
+- Ο κώδικας ζει στο VPS: `ssh server` → `/root/chronomark`, branch `work/summary-timestamps`.
+- Το τοπικό clone στα Windows (`C:\Users\xrisa\Desktop\chronomark`) είναι μεταφορά/στάδιο, όχι πηγή αλήθειας. Κάθε αλλαγή γίνεται πάνω στο VPS και ανεβαίνει με push από τα Windows.
+- Live: https://chronomark.0digital.xyz (Caddy → frontend nginx, `/api/*` → backend).
+- Docker compose project `chronomark`: `backend`, `frontend`, `worker` ×2, `warp`.
+- `main` είναι protected. Κάθε δουλειά πάει σε branch + PR.
+
+Κατάσταση repo
+--------------
+- `origin/main` = `0ad9274`. Το `work/summary-timestamps` έχει τώρα πάνω από αυτό:
+  - `40da575` lectures arrive in parts + screen read by API
+  - `178818a` drop a stray copy of r2_service
+  - `3802552` a question no longer rebuilds the video it is about
+  - `427f4dc` the frame is read twice, and the answer quotes it (μαζί: direct upload
+    browser → R2 με presigned parts, που ήταν deployed αλλά ακόμα uncommitted)
+- VPS working tree καθαρό μετά το τελευταίο commit.
+
+Deploy
+------
+```
+cd /root/chronomark
+docker compose build backend && docker compose up -d --force-recreate --no-deps backend
+docker compose up -d --scale worker=2 --force-recreate --no-deps worker
+```
+Το `docker cp` + `docker restart` δουλεύει για γρήγορη επανάληψη (τα containers δεν
+κάνουν mount τον κώδικα), αλλά μετά θέλει `build` ώστε το image και το repo να
+συμφωνούν.
+
+Τι έγινε σε αυτή τη συνεδρία (υβριδικό OCR στα frames)
+-----------------------------------------------------
+1. `backend/frame_index.py: ocr(image_bytes)` — Document AI (`DOCUMENT_AI_PROCESSOR_ID`,
+   ίδιος processor με τα PDF), ένα frame ανά κλήση, 1.0-1.7s, ελληνικό κείμενο και
+   κώδικας κατά λέξη. Κόβει OCR με λιγότερα από 8 αλφαριθμητικά (μισοσβησμένα frames
+   γύριζαν «0», «1000»).
+2. `backend/gemini_video.py: read_frames` — δύο περάσματα ανά frame: Gemini περιγράφει
+   (thinkingBudget 0, ~4.5s), Document AI διαβάζει κατά λέξη. Ένα segment:
+   `[mm:ss] Οθόνη: <περιγραφή>` + γραμμή `Shown: <ocr>`.
+3. Dedupe: hash του κειμένου + ομοιότητα ≥ 0.85, ώστε το ίδιο slide να επεκτείνει το
+   `end` και να μη γράφει νέο segment. Σε αυτό το βίντεο: 23 frames → **7** segments
+   (πριν: 23 σχεδόν πανομοιότυπα).
+4. `main.py _ask_impl`: δεύτερο `search_text(kind="screen", limit=4)` και τα hits μπαίνουν
+   μπροστά από τα transcript chunks στο context. Τα screen segments φέρουν `kind="screen"`
+   στο payload (νέο index στο Qdrant).
+5. Citation filter: pills μόνο από segments < 60s. Τα screen segments εξαιρούνται, γιατί
+   το span τους είναι «πόσο έμεινε η διαφάνεια», όχι συμπιεσμένο πεντάλεπτο. Τα digests
+   των 5 λεπτών κόβονται. Επίσης μια αναφορά μέσα στο span ενός screen segment είναι
+   δεκτή ως σωστή στιγμή.
+6. `llama.py`: όταν το context περιέχει screen υλικό, υποχρεωτικό «τι έδειχνε», κώδικας
+   κατά λέξη από το `Shown:`, βήμα-βήμα εξήγηση, χωρίς συμπλήρωση κομμένων γραμμών.
+
+Μετρήσεις (να τις ξαναχρησιμοποιήσεις)
+--------------------------------------
+- 6λεπτο Python μάθημα (9.4 MB): ανέβασμα+ingest **24s** (ίδιο με πριν, 20s· το ASR κυριαρχεί).
+- Screen pass: **15s** για 23 frames (23 Gemini + 23 Document AI, 6 παράλληλα).
+- Gemini frame descriptions: **27.462 tokens in / 3.253 out** για 23 frames· Document AI 23 σελίδες.
+- Απαντήσεις (4 ερωτήσεις): 8.4k-9.4k tokens in, 1.0k-1.9k out η καθεμία, 7.9-11.6s.
+  (Η παλιά εκδοχή δεν μετρούσε tokens — προστέθηκε `[LLM] tokens: … in, … out`.)
+- Ανέβασμα 1.17 GB σε 16 MB parts (παλιό μονοπάτι): 108s.
+- Ingest 67λεπτης διάλεξης: 778 segments, **90s** συνολικά.
+- Πρίν/μετά στην ίδια ερώτηση: ο κώδικας της διαφάνειας και το τερματικό
+  (`C:\python\lesson01\venv\Scripts\python.exe … / Hello World! / Process finished with
+  exit code 0`) βγαίνουν πλέον κατά λέξη· πριν έβγαιναν με λάθη («I am Fine!»,
+  «prosunias»).
+
+Παγίδες που κόστισαν χρόνο
+--------------------------
+- PowerShell: μην κάνεις heredoc με `$` ή Greek σε commit messages. Γράφε το μήνυμα σε αρχείο, `scp`, `git commit -F`.
+- PowerShell τρώει τα διπλά quotes μέσα σε single-quoted `ssh '...'` arguments. Για
+  οτιδήποτε έχει `|`, `"` ή `$`, γράψε `.sh` αρχείο, `scp`, και τρέξε `sh /tmp/x.sh`.
+- **Το `sed -i "s/\r$//"` σε αυτό το μηχάνημα κόβει το τελευταίο `r` κάθε γραμμής**
+  (το `\r` διαβάζεται ως literal `r`). Έσπασε έξι αρχεία. Τα αρχεία από το `scp` είναι
+  ήδη LF· μη βάζεις sed.
+- Τα containers τρέχουν ως **uid 10001** (`USER chronomark`). Το
+  `backend/secrets/gcp-documentai.json` ήταν `600 root:root` και το frame OCR δεν
+  μπορούσε να το διαβάσει: θέλει `chown root:10001 && chmod 640`. Το `docker exec`
+  τρέχει ως root, οπότε ένα χειροκίνητο test φαίνεται να δουλεύει ενώ το service όχι.
+- `docker exec` δεν παίρνει `-v`. Κάνε `docker cp` πρώτα.
+- Στο `/tmp` του container μη αφήνεις scripts με ονόματα σαν `inspect.py`, `json.py`: σκιάζουν stdlib modules.
+- Ο δίσκος είναι στο ~91% (3.3 GB ελεύθερα). Το rebuild του backend πιάνει μόνο το
+  code layer (~1s), αρκεί να μη χαλάσει το cache των requirements.
+
+Ανοιχτά θέματα
+--------------
+- Το ανέβασμα σε μεσαία αρχεία (50-200 MB) είναι ακόμα σειριακό στο παλιό μονοπάτι·
+  το direct upload υπάρχει αλλά το frontend το χρησιμοποιεί μόνο όταν το επιτρέπει ο
+  browser (fallback στο παλιό).
+- Το παλιό τοπικό frame pipeline (ffmpeg/tesseract/CLIP, `_FRAME_PIPELINE=False`,
+  `/video-frames`) είναι πλέον περιττό. Δεν αφαιρέθηκε.
+- Παλιά βίντεο δεν έχουν screen log (χρειάζονται re-index). Τα screen segments χωρίς
+  `kind` στο payload δεν πιάνονται από το δεύτερο search — δουλεύει μόνο το label.
+- Τα screen segments μπορεί να έχουν μεγάλο span (μια διαφάνεια μένει 2-3 λεπτά) και
+  εμφανίζονται ως pills με μεγάλο εύρος. Είναι αλήθεια, αλλά αν ενοχλεί, θέλει δικό
+  του κανόνα για το πώς δείχνονται.
+
+Env / μυστικά
+-------------
+- `backend/.env` στο VPS: DEEPSEEK_*, OPENAI_*, GROQ_*, CLOUDFLARE_*, R2_*, SUPABASE_*,
+  `GEMINI_API_KEY`, `GOOGLE_APPLICATION_CREDENTIALS=/app/secrets/gcp-documentai.json`,
+  `DOCUMENT_AI_PROJECT=chronomark-515716`, `DOCUMENT_AI_LOCATION=eu`,
+  `DOCUMENT_AI_PROCESSOR_ID=87c97d5c09532435`. Καλό είναι να γίνει rotate στα keys που
+  πέρασαν από chat.
+- `STREAM_TRANSCODE=0` (Cloudflare Stream σβηστό). `FRAME_EMBEDDINGS` unset.
+- `MEDIA_TRANSFORM_ZONE=0digital.xyz`, `MEDIA_PUBLIC_ORIGIN=https://media.0digital.xyz`
+  — χωρίς αυτά δεν υπάρχουν edge frames και το screen πάει από το Gemini video path.
+
+E2E συνταγή για probes
+----------------------
+1. Signup: `POST /api/auth/signup {email, password, full_name}` — το `full_name` πρέπει
+   να είναι μοναδικό (`profiles_display_name` unique constraint).
+2. Login: Supabase `POST /auth/v1/token?grant_type=password` με `apikey: sb_publishable_OT_F0jWN-1IbKJPto0sN_A_gujPeZUk`.
+3. Consent: `POST /api/consent {"china_transfer": true}`.
+4. Ανέβασμα: `POST /api/uploadfile/` (μικρά) ή τα direct endpoints (μεγάλα). Προσοχή: `/uploadfile/` πάει από nginx (όριο 1 MB), το `/api/uploadfile/` πάει από Caddy στο backend.
+5. Poll: `GET /api/upload-status/{job_id}`.
+6. Ρώτα: `POST /api/ask {question, video_id}`.
+7. Καθάρισμα: `DELETE /api/document/{id}`, διαγραφή χρήστη με `SUPABASE_SECRET_KEY` admin API.
+- Όλα τα probes τρέχουν μέσα στο container: `docker cp` + `docker exec -e SUPABASE_SECRET_KEY=... chronomark-backend python /tmp/x.py`.
+- Το screen pass τρέχει σε **worker**, όχι στο backend· τα `[Frames]`/`[OCR]` είναι στα
+  logs των `chronomark-worker-1/2`.
