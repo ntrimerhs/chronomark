@@ -19,8 +19,8 @@
   - `8598356` / `409f364` / `1f15898` / `516c1e9` / `99eb9b4` summary: χρονολογική
     περιήγηση, block από το record, `_wait_for_screen`
   - `12ee41a` summary: ο χρόνος μέσα στο κείμενο, το block κάτω από την εξήγηση
-- VPS working tree καθαρό μετά το τελευταίο commit, images rebuilt (backend == repo,
-  md5 `e2779e96…` για `main.py`).
+  - `bfc5f7f` screen: τα frames κόβονται εδώ όταν το edge αρνηθεί μεγάλο βίντεο
+- VPS working tree καθαρό μετά το τελευταίο commit, images rebuilt (backend == repo).
 
 Deploy
 ------
@@ -81,6 +81,47 @@ docker compose up -d --scale worker=2 --force-recreate --no-deps worker
    thread πέθαινε με `AttributeError` και **η οθόνη δεν διαβαζόταν καθόλου** (0 examples,
    σύνοψη χωρίς κώδικα). Το `probes/fast_deploy.sh` πλέον αντιγράφει **όλα** τα
    `backend/**/*.py` που ξέρει το git.
+
+Το edge αρνείται βίντεο πάνω από 10 λεπτά (η διόρθωση)
+-----------------------------------------------------
+Ένα 13λεπτο YouTube μάθημα έβγαλε σύνοψη **χωρίς κανένα block κώδικα**: το screen pass
+«τελείωνε» σε 8s με 0 segments. Ο λόγος στα logs του backend:
+
+```
+[Frames] 555.0s: HTTP 400   (× 54)
+body: MEDIA_TRANSFORMATION_ERROR 9401: Input media must be less than 10m
+```
+
+Τα Cloudflare Media Transformations δεν δέχονται μέσο μεγαλύτερο από 10 λεπτά, δηλαδή
+κανένα μάθημα. Η λύση (δεν είναι μόνο για το YouTube: κάθε ανέβασμα > 10 λεπτών είχε το
+ίδιο πρόβλημα):
+
+- `frame_index.sample_local()`: **ένα** πέρασμα ffmpeg πάνω στο presigned object γράφει
+  το timeline (`fps=1/step`, `scale=1600`), τα JPEG διαβάζονται στη μνήμη και σβήνονται.
+  Ένα seek ανά frame θα ξανακατέβαζε το αρχείο κάθε φορά.
+- `_index_frames`: edge μόνο αν `duration <= FRAME_EDGE_MAX_SECONDS` (600s)· αν δεν
+  επιστρέψει τίποτα, τοπική κοπή. Το `_start_screen_pass` τρέχει πλέον και όταν υπάρχει
+  μόνο ffmpeg (`frame_index.local_ready()`).
+- `timeline()`: όταν τα δείγματα ξεπερνούν τα `MAX_FRAMES` (60) το βήμα απλώνεται σε όλο
+  το βίντεο. Πριν, μια ώρα διάλεξη διαβαζόταν μόνο στα πρώτα 15 λεπτά.
+- `FRAME_OCR_MAX_CHARS` 1800 → **2600**: μια διαφάνεια βάζει τα παραδείγματα σε δεξιά
+  στήλη, δηλαδή στο **τέλος** του κειμένου, και το cap έκοβε τον κώδικα κρατώντας τη
+  λίστα με τις έννοιες.
+- `_with_assignment`: block που είναι μόνο `print(number)` παίρνει μπροστά την εκχώρηση
+  που είχε το ίδιο frame. Το OCR τη διαβάζει σπασμένη: `number` / `= 5` (και μερικές
+  φορές με το `= 5` **πριν** από το όνομα), γι' αυτό υπάρχει και κανόνας για «κουτί
+  μεταβλητής».
+- `_merge_adjacent_blocks`: δύο fences με κενό ανάμεσα γίνονται ένα. Το μοντέλο βάζει ένα
+  marker ανά snippet και η οθόνη είχε δύο, οπότε ο αναγνώστης έβλεπε δύο κουτιά χωρίς
+  πρόταση ανάμεσα.
+- `_wait_for_screen` 90s → **180s**: η τοπική κοπή + 54 frames Gemini/OCR θέλει ~90s.
+
+Μετρήσεις στο ίδιο βίντεο (13:26, YouTube, 9.4k σημεία transcript):
+- import: **81s** (yt-dlp → R2, 720p muxed)
+- τοπική κοπή 54 frames + 54 Gemini + 54 OCR + dedupe: **~90s** → 23 screen segments
+- σύνοψη: **18.6s**, 6 ενότητες, **8 blocks** όλα από το record
+  (`message = "Hello World"`, `number = 5`, `number1 = 1.05 …`, `is_pretty = False`, …)
+- η ίδια ροή μέσω του public API δούλεψε: `/api/download-youtube/` → status → `/api/ask`
 
 Μετρήσεις (να τις ξαναχρησιμοποιήσεις)
 --------------------------------------
