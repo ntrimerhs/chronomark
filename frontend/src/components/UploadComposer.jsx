@@ -1,7 +1,7 @@
 import { useRef, useState } from 'react'
 import { useNavigate } from 'react-router-dom'
 import useAuth from '../hooks/useAuth'
-import { setPendingUpload } from '../lib/pendingUpload.js'
+import { setPendingFile, setPendingPrompt } from '../lib/pendingUpload.js'
 import '../styles/composer.css'
 
 /* The landing page's one action.
@@ -28,7 +28,10 @@ export default function UploadComposer() {
   // Signed out: the workspace is behind the sign-in anyway, so the file is left
   // behind rather than carried through a login it cannot survive.
   const handOver = (picked) => {
-    if (picked && session) setPendingUpload(picked)
+    if (session) {
+      if (picked) setPendingFile(picked)
+      if (text.trim()) setPendingPrompt(text.trim())
+    }
     navigate('/workspaces')
   }
 
@@ -46,6 +49,14 @@ export default function UploadComposer() {
           rows={2}
           value={text}
           onChange={(event) => setText(event.target.value)}
+          onKeyDown={(event) => {
+            // Enter sends, like the arrow. Shift+Enter is the newline, for a
+            // question that needs two lines.
+            if (event.key === 'Enter' && !event.shiftKey) {
+              event.preventDefault()
+              handOver(file)
+            }
+          }}
           placeholder="Upload a Video or Document to ChronoMark..."
           aria-label="What would you like ChronoMark to read?"
         />

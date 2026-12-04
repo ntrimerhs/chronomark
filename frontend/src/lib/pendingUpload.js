@@ -1,19 +1,32 @@
-/* The file a visitor picked on the landing page, waiting for the workspace.
+/* What the landing page hands to the workspace.
 
-   The composer is a doorway: the file is chosen on the marketing page and the
-   analysis happens in /workspaces. A File cannot ride in the URL or in history
-   state, so it is handed over here, in memory, exactly once. A reload before the
-   workspace picks it up loses it, which is the honest behaviour: the file was
-   never uploaded anywhere. */
+   A visitor can type a question in the hero box, attach a file, or both. None of
+   that can ride in the URL, so it is handed over in memory, exactly once. A
+   reload before the workspace picks it up loses it, which is the honest
+   behaviour: nothing was uploaded and nothing was asked. */
 
-let pending = null
+let pending = { file: null, prompt: '' }
+
+export function setPendingFile(file) {
+  pending = { ...pending, file: file || null }
+}
+
+export function setPendingPrompt(text) {
+  pending = { ...pending, prompt: String(text || '') }
+}
+
+export function takePending() {
+  const taken = pending
+  pending = { file: null, prompt: '' }
+  return taken
+}
 
 export function setPendingUpload(file) {
-  pending = file || null
+  setPendingFile(file)
 }
 
 export function takePendingUpload() {
-  const file = pending
-  pending = null
+  const file = pending.file
+  pending = { ...pending, file: null }
   return file
 }

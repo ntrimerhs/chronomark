@@ -22,7 +22,7 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import { needsChunkedUpload, uploadVideoInParts } from '../../lib/chunkedUpload.js'
 import { needsDirectUpload, uploadVideoDirect } from '../../lib/directUpload.js'
-import { takePendingUpload } from '../../lib/pendingUpload.js'
+import { takePending } from '../../lib/pendingUpload.js'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
 import DocxViewer from '../common/DocxViewer.jsx'
@@ -908,8 +908,16 @@ export default function ChatHome() {
   useEffect(() => {
     if (tookPending.current) return
     tookPending.current = true
-    const pending = takePendingUpload()
-    if (pending) takeFile(pending)
+    const pending = takePending()
+    if (pending.file) {
+      // The file is read first, then the sentence that came with it is asked:
+      // a question about a recording cannot be answered before it arrives.
+      takeFile(pending.file).then(() => {
+        if (pending.prompt) ask(pending.prompt)
+      })
+    } else if (pending.prompt) {
+      ask(pending.prompt)
+    }
   }, [takeFile])
 
   /* Stop: the socket is aborted, the typewriter is told there is no more to
