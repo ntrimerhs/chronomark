@@ -44,8 +44,11 @@
   position: fixed;
   top: 0;
   bottom: 0;
-  left: 50%;
-  width: min(1180px, 100vw);
+  /* Centred on the card, not on the column: the form is what the reader is
+     looking at, and the colour belongs behind it. The offset is the centre of
+     the left grid track (1.45fr of the 1120px column). */
+  left: 38%;
+  width: min(820px, 96vw);
   transform: translateX(-50%);
   z-index: 0;
   overflow: hidden;
@@ -773,6 +776,11 @@
 /* --- responsive ----------------------------------------------------------- */
 
 @media (max-width: 960px) {
+  .cm-orbits {
+    left: 50%;
+    width: 100vw;
+  }
+
   .cm-contact-grid {
     grid-template-columns: 1fr;
   }
