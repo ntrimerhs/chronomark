@@ -416,10 +416,15 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   text-align: center;
   max-width: 896px;
   margin: 0 auto;
-  padding: 40px 20px;
+  /* The first screen belongs to the hero: wordmark, line, subhead and the box
+     sit in the middle of it instead of hugging the bar, and the next section
+     starts below the fold. */
+  min-height: calc(100vh - 170px);
+  padding: 40px 20px 72px;
 }
 
 /* ── wordmark ── */
