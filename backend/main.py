@@ -7679,7 +7679,7 @@ async def api_contact(request: Request, req: ContactMessage):
 
     # A form opened and sent within a second is not a person typing a paragraph.
     if isinstance(req.opened_at, (int, float)) and isinstance(req.sent_at, (int, float)):
-        if 0 < req.sent_at - req.opened_at < 2.5:
+        if req.sent_at - req.opened_at < 2.5:
             print("[Contact] sent too fast, dropped")
             return {"ok": True, "id": uuid.uuid4().hex}
 
