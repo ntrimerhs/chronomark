@@ -14,7 +14,10 @@ without decoding anything here.
 
 import hashlib
 import os
+import shutil
+import subprocess
 from concurrent.futures import ThreadPoolExecutor
+from pathlib import Path
 
 import requests
 
@@ -32,10 +35,22 @@ WIDTH = int(os.getenv("FRAME_WIDTH", "1600") or "1600")
 WORKERS = int(os.getenv("FRAME_WORKERS", "8") or "8")
 READ_WORKERS = int(os.getenv("FRAME_READ_WORKERS", "6") or "6")
 TIMEOUT = int(os.getenv("FRAME_TIMEOUT", "60") or "60")
+LOCAL_TIMEOUT = int(os.getenv("FRAME_LOCAL_TIMEOUT", "3600") or "3600")
+
+# Media Transformations answers "Input media must be less than 10m" (9401) for
+# anything longer, which is shorter than one lecture. Past this length the
+# frames are cut here instead of asked for at the edge.
+EDGE_MAX_SECONDS = int(os.getenv("FRAME_EDGE_MAX_SECONDS", "600") or "600")
 
 
 def configured() -> bool:
     return bool(ZONE and ORIGIN)
+
+
+def local_ready() -> bool:
+    """True when ffmpeg is here, which is all the local cut needs."""
+    return bool(shutil.which("ffmpeg"))
+
 
 
 def frame_url(file_key: str, seconds: float) -> str:
@@ -60,14 +75,24 @@ def fetch(file_key: str, seconds: float) -> bytes | None:
 
 
 def timeline(duration: float) -> list[float]:
-    """The seconds worth sampling for a recording of this length."""
+    """The seconds worth sampling for a recording of this length.
+
+    Fifteen seconds is right for a short clip and wasteful for an hour: when the
+    recording would need more than MAX_FRAMES pictures, the step stretches so the
+    whole thing is covered. Sampling only the first fifteen minutes of a lecture
+    indexed its introduction and nothing else, which is exactly the part a
+    student does not need repeated.
+    """
     if not duration or duration <= 0:
         return []
+    step = float(STEP_SECONDS)
+    if duration / step > MAX_FRAMES:
+        step = duration / MAX_FRAMES
     times = []
     second = 0.0
     while second < duration and len(times) < MAX_FRAMES:
-        times.append(second)
-        second += STEP_SECONDS
+        times.append(round(second, 2))
+        second += step
     return times
 
 
@@ -85,6 +110,15 @@ def sample(file_key: str, duration: float) -> list[tuple[float, bytes]]:
     with ThreadPoolExecutor(max_workers=min(WORKERS, len(times))) as pool:
         pictures = list(pool.map(lambda moment: fetch(file_key, moment), times))
 
+    kept = _distinct(times, pictures)
+    print(
+        f"[Frames] {len(kept)} distinct frames of {len(times)} sampled "
+        f"every {STEP_SECONDS}s"
+    )
+    return kept
+
+
+def _distinct(times: list[float], pictures: list) -> list[tuple[float, bytes]]:
     kept = []
     seen = set()
     for moment, picture in zip(times, pictures):
@@ -95,11 +129,84 @@ def sample(file_key: str, duration: float) -> list[tuple[float, bytes]]:
             continue
         seen.add(digest)
         kept.append((moment, picture))
+    return kept
+
+
+def sample_local(
+    file_key: str, duration: float, directory, on_step=None
+) -> list[tuple[float, bytes]]:
+    """The same frames, cut on this box, for the recordings the edge refuses.
+
+    Ten minutes is the edge's ceiling and a lecture is longer, so for those the
+    object is read once with ffmpeg and the timeline is written out as JPEGs. One
+    pass beats one seek per picture: seeking a remote file means fetching it
+    again from the beginning for every frame.
+
+    The pictures are read into memory and the files removed: they are an
+    intermediate, and a two hour lecture at sixty frames is not worth keeping.
+    """
+    times = timeline(duration)
+    if not times:
+        return []
+    if not local_ready():
+        print("[Frames] no ffmpeg here, and the edge would not cut this one")
+        return []
+
+    from services import r2_service
+
+    target = Path(directory)
+    target.mkdir(parents=True, exist_ok=True)
+    for stale in target.glob("frame-*.jpg"):
+        stale.unlink(missing_ok=True)
+
+    step = times[1] - times[0] if len(times) > 1 else float(STEP_SECONDS)
+    try:
+        url = r2_service.generate_presigned_download_url(file_key, expires_in=LOCAL_TIMEOUT)
+    except Exception as error:  # noqa: BLE001 - no signed URL, no frames
+        print(f"[Frames] no signed URL for {file_key}: {error}")
+        return []
+
+    command = [
+        "ffmpeg",
+        "-hide_banner",
+        "-loglevel",
+        "error",
+        "-y",
+        "-i",
+        url,
+        "-vf",
+        f"fps={1.0 / step:.6f},scale={WIDTH}:-2",
+        "-q:v",
+        "3",
+        str(target / "frame-%04d.jpg"),
+    ]
+    if on_step:
+        on_step("cutting_frames")
+    try:
+        result = subprocess.run(command, capture_output=True, text=True, timeout=LOCAL_TIMEOUT)
+    except subprocess.TimeoutExpired:
+        print(f"[Frames] local cut timed out after {LOCAL_TIMEOUT}s")
+        return []
+    if result.returncode != 0:
+        print(f"[Frames] local cut failed: {(result.stderr or '').strip()[:200]}")
+        return []
+
+    pictures = []
+    for index in range(len(times)):
+        path = target / f"frame-{index + 1:04d}.jpg"
+        try:
+            pictures.append(path.read_bytes())
+            path.unlink(missing_ok=True)
+        except OSError:
+            pictures.append(None)
+
+    kept = _distinct(times, pictures)
     print(
-        f"[Frames] {len(kept)} distinct frames of {len(times)} sampled "
-        f"every {STEP_SECONDS}s"
+        f"[Frames] {len(kept)} distinct frames of {len(times)} cut locally "
+        f"every {step:.0f}s"
     )
     return kept
+
 
 
 def data_url(picture: bytes) -> str:
@@ -122,7 +229,10 @@ def data_url(picture: bytes) -> str:
 # cached service-account token: one credential, one place that refreshes it.
 # ---------------------------------------------------------------------------
 
-OCR_MAX_CHARS = int(os.getenv("FRAME_OCR_MAX_CHARS", "1800") or "1800")
+# A slide that explains a concept puts the examples in a column on the right,
+# which is the tail of the text, so a tight cap chopped the code and kept the
+# bullet list. Two and a half thousand characters covers a two-column slide.
+OCR_MAX_CHARS = int(os.getenv("FRAME_OCR_MAX_CHARS", "2600") or "2600")
 OCR_TIMEOUT = int(os.getenv("FRAME_OCR_TIMEOUT", "90") or "90")
 OCR_ATTEMPTS = int(os.getenv("FRAME_OCR_ATTEMPTS", "2") or "2")
 
@@ -222,7 +332,7 @@ def _tidy_text(text: str) -> str:
 
 
 # A frame caught mid-transition, or a screenshot of a mostly empty editor, comes
-# back as one or two stray characters: "0", "D", "1000". Indexed as "Shown: 0"
+# back as one or two stray characters: "0", "D", "1000". Indexed as a slide line
 # that is worse than no OCR at all, because it reads as a fact about the screen.
 OCR_MIN_CHARS = int(os.getenv("FRAME_OCR_MIN_CHARS", "8") or "8")
 
@@ -235,9 +345,9 @@ def _useful(text: str) -> bool:
 def read(file_key: str, frames: list[tuple[float, bytes]]) -> list[tuple[float, str]]:
     """What each frame says, read by OCR only, one frame per call.
 
-    Kept for the case where the description model is unavailable: the words on
-    the slide are still the thing a citation needs. The hybrid path in
-    gemini_video.read_frames adds the description in front of them.
+    Kept for the case where the vision model is unavailable: the words on the
+    slide are still the thing a citation needs. gemini_video.read_frames asks
+    the model for the same characters first, and falls back to this.
     """
     if not frames:
         return []

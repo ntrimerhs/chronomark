@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import CommandPalette from './CommandPalette'
 import AuthDialog from './AuthDialog'
 import useAuth from '../hooks/useAuth'
@@ -28,6 +28,10 @@ const NAV = [
   ['Pricing', 'pricing'],
 ]
 
+// Pills that are pages, not sections of this one. They are anchors in the same
+// bar so the row reads as one list, and they navigate instead of scrolling.
+const NAV_PAGES = [['Contact', '/contact']]
+
 /* Where the reading position counts as "at" a section: just under the floating
    bar, so a pill lights up when its heading reaches the top of the sheet rather
    than when the section merely appears at the bottom edge. */
@@ -37,6 +41,8 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
   const { session, enabled } = useAuth()
   const [dialog, setDialog] = useState(null)
   const [current, setCurrent] = useState('platform')
+  // Which page the bar is on, so the pill for that page can light up.
+  const pathname = typeof window === 'undefined' ? '' : window.location.pathname
 
   /* The pills follow the page, not the click: the section whose heading last
      passed the reading line is the one lit. #root is the app's scroll container,
@@ -45,6 +51,14 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     const root = document.getElementById('root')
 
     const read = () => {
+      // No landing sections here (the contact page, the legal pages): nothing in
+      // the bar is a section, so nothing is lit. `NAV[0][1]` used to be the
+      // default, which lit Platform on every page that was not the landing.
+      if (!document.getElementById(NAV[0][1])) {
+        setCurrent('')
+        return
+      }
+
       let found = NAV[0][1]
       NAV.forEach(([, id]) => {
         const element = document.getElementById(id)
@@ -67,9 +81,12 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
 
   const goTo = (event, id) => {
     const target = document.getElementById(id)
-    // A section only exists on the landing page; from a workspace the pill has
+    // A section only exists on the landing page; from another page the pill has
     // to travel there first.
-    if (!target) return
+    if (!target) {
+      window.location.assign(`/#${id}`)
+      return
+    }
 
     event.preventDefault()
     setCurrent(id)
@@ -113,6 +130,16 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
                 className={current === id ? 'is-current' : undefined}
                 aria-current={current === id ? 'true' : undefined}
                 onClick={(event) => goTo(event, id)}
+              >
+                {label}
+              </a>
+            ))}
+            {NAV_PAGES.map(([label, to]) => (
+              <a
+                key={to}
+                href={to}
+                className={pathname === to ? 'is-current' : undefined}
+                aria-current={pathname === to ? 'page' : undefined}
               >
                 {label}
               </a>

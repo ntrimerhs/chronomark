@@ -54,6 +54,27 @@ def get(video_id: str) -> dict | None:
         return None
 
 
+def note(video_id: str, **fields) -> None:
+    """Add facts to a record that already exists, and leave it alone otherwise.
+
+    Used by the screen pass to say when it started and when it finished: the
+    answer path reads that flag so a summary asked for right after the upload
+    waits for the screen instead of describing a video whose slides have not been
+    read yet.
+    """
+    record = get(video_id)
+    if not record:
+        return
+    record.update(fields)
+    try:
+        path = _path(video_id)
+        tmp = path.with_suffix(".json.tmp")
+        tmp.write_text(json.dumps(record), encoding="utf-8")
+        tmp.replace(path)
+    except (OSError, ValueError):
+        pass
+
+
 def mark_file_expired(video_id: str) -> None:
     """Note that the file behind this recording is gone.
 

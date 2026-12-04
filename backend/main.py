@@ -25,6 +25,7 @@ from whisper import (
 )
 import base64
 import asyncio
+import difflib
 import hashlib
 import json
 from urllib.parse import urlparse
@@ -109,6 +110,29 @@ def _detect_transcript_language(text: str) -> str:
     if any("\u0370" <= char <= "\u03ff" or "\u1f00" <= char <= "\u1fff" for char in text):
         return "Greek"
     return "English"
+
+
+def _video_language(text: str) -> str:
+    """The language the recording is in, by counting the letters of each script.
+
+    Presence is not enough. A Greek lecture quotes English code, and an English
+    one shows a Greek name on a slide, so one stray letter would flip the answer
+    every time. The script that carries most of the letters is the language the
+    video speaks, and that is the language its answer is written in: a reader who
+    asked in Greek about an English lecture wants the lecture's own terms, not a
+    translation of them.
+    """
+    greek = 0
+    latin = 0
+    for char in str(text or ""):
+        if "\u0370" <= char <= "\u03ff" or "\u1f00" <= char <= "\u1fff":
+            greek += 1
+        elif char.isascii() and char.isalpha():
+            latin += 1
+    total = greek + latin
+    if not total:
+        return ""
+    return "Greek" if greek / total >= 0.30 else "English"
 
 
 def _is_summary_request(text: str) -> bool:
@@ -434,8 +458,8 @@ def _mmss(seconds) -> str:
 
 # Two shapes of screen segment live in the index. The old local pass wrote
 # "[on screen] ..." with no time on purpose; the frame pass writes
-# "[0:15] Οθόνη: ..." followed by the line "Shown:" with the OCR text. Anything
-# that asks "is this a screen segment?" has to know both, or half the library
+# "[0:15] Οθόνη:" followed by the words that were on the screen. Anything that
+# asks "is this a screen segment?" has to know both, or half the library
 # silently loses its on-screen material.
 _SCREEN_LABEL_RE = re.compile(
     r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b)", re.IGNORECASE
@@ -664,20 +688,32 @@ def _video_file_key(video_id: str) -> str | None:
     return values[0] if values else None
 
 
-def _index_frames(video_id: str, file_key: str, duration: float, language: str = "Greek") -> int:
-    """Index what the screen shows, one edge picture at a time, read twice.
+def _index_frames(video_id: str, file_key: str, duration: float) -> int:
+    """Index what was written on the screen, one picture at a time.
 
-    Cloudflare hands back the JPEG for any second of the recording, so nothing
-    is decoded here. Each frame is then read by two services: Gemini says what
-    the screen is, Document AI says what it says. The lines join the transcript
-    in the same text index, each carrying the moment it was on screen, so an
-    answer can show the reader the code verbatim instead of paraphrasing it.
+    The frames come from the edge for a short recording: Cloudflare hands back
+    the JPEG for any second, so nothing is decoded here. Past ten minutes the
+    edge refuses ("Input media must be less than 10m"), which is shorter than one
+    lecture, so the frames are cut here with ffmpeg instead. Each frame is then
+    read for its characters only, by the vision model, with Document AI as the
+    second reader when the model returns nothing: the same words the local
+    ffmpeg pass indexed. The segments join the transcript in the same text index,
+    each carrying the moment it was on screen, so an answer can show the reader
+    the code verbatim instead of paraphrasing it.
     """
-    frames = frame_index.sample(file_key, duration)
+    frames = []
+    if frame_index.configured() and duration and duration <= frame_index.EDGE_MAX_SECONDS:
+        frames = frame_index.sample(file_key, duration)
+        if not frames:
+            print(
+                f"[Frames] the edge returned nothing for {video_id} "
+                f"({duration:.0f}s), cutting here"
+            )
+    frames = frames or frame_index.sample_local(file_key, duration, FRAMES_DIR / video_id)
     if not frames:
         return 0
 
-    segments = gemini_video.screen_segments_from_frames(frames, duration, language)
+    segments = gemini_video.screen_segments_from_frames(frames, duration)
     if not segments:
         return 0
 
@@ -711,29 +747,63 @@ def _start_screen_pass(video_id: str, file_key: str, segments: list) -> None:
             duration = float(end)
             break
 
-    # The description is written in the language of the lecture, and the
-    # transcript is the only thing here that knows what that is.
-    language = "Greek"
-    spoken = " ".join(
-        (segment.get("text") or "") for segment in (segments or [])[:40] if isinstance(segment, dict)
-    )
-    if spoken.strip():
-        language = _detect_transcript_language(spoken)
-
-    if frame_index.configured():
-        work = lambda: _index_frames(video_id, file_key, duration, language)  # noqa: E731
+    if frame_index.configured() or frame_index.local_ready():
+        work = lambda: _index_frames(video_id, file_key, duration)  # noqa: E731
     elif gemini_video.configured():
         work = lambda: _index_screen_log(video_id, file_key, duration)  # noqa: E731
     else:
         return
 
     def run():
+        # A summary asked for while the screen is still being read would describe
+        # a video whose slides are not in the index yet, and would arrive without
+        # the examples the lecturer shows. The flag lets the answer wait instead.
+        video_registry.note(video_id, screen_state="running", screen_started=time.time())
         try:
             work()
         except Exception as screen_error:  # noqa: BLE001 - never fail an upload for this
             print(f"[Screen] skipped for {video_id}: {screen_error}")
+        finally:
+            video_registry.note(video_id, screen_state="done", screen_finished=time.time())
 
     threading.Thread(target=run, name=f"screen-{video_id}", daemon=True).start()
+
+
+def _screen_still_running(video_id: str) -> bool:
+    record = video_registry.get(video_id) or {}
+    if str(record.get("screen_state") or "") != "running":
+        return False
+    started = record.get("screen_started")
+    if isinstance(started, (int, float)) and time.time() - started > 900:
+        # A worker that died mid-pass must not make every later question wait.
+        video_registry.note(video_id, screen_state="stale")
+        return False
+    return True
+
+
+def _wait_for_screen(video_id: str, timeout: float = 180.0) -> float:
+    """Block until the screen pass for this video has finished, or give up.
+
+    A six-minute lecture reads its screen in about fifteen seconds, so a reader
+    who presses Summarize immediately after the upload usually waits a moment
+    rather than the whole budget. A lecture past ten minutes is cut here instead
+    of at the edge, which is a minute or two of ffmpeg and model calls: the
+    budget covers it, because the alternative is a summary of the talk with none
+    of the code the talk was about. The wait is bounded and silent either way: a
+    screen pass that failed, or a video indexed before this flag existed, answers
+    from the transcript as before.
+    """
+    if not video_id or not _screen_still_running(video_id):
+        return 0.0
+    started = time.time()
+    while time.time() - started < timeout:
+        time.sleep(1.0)
+        if not _screen_still_running(video_id):
+            waited = time.time() - started
+            print(f"[Screen] waited {waited:.0f}s for the screen pass of {video_id}")
+            return waited
+    print(f"[Screen] gave up waiting after {timeout:.0f}s for {video_id}")
+    return time.time() - started
 
 
 def _index_screen_log(video_id: str, file_key: str, duration: float = 0.0) -> int:
@@ -954,6 +1024,72 @@ def _code_blocks(text: str) -> list[str]:
     return out
 
 
+_ASSIGNMENT_RE = re.compile(r"^\s*([A-Za-z_]\w*)\s*=\s*(.+)$")
+
+
+def _collapse_wrapped_equals(text: str) -> str:
+    """`number` / `=` / `5` is one assignment read off three lines.
+
+    A slide that draws the variable in a box of its own puts the equals sign and
+    the value on their own baselines, and the OCR keeps those breaks. For finding
+    the assignment, the three lines are one.
+    """
+    text = re.sub(r"\n[ \t]*(?==)", " ", str(text or ""))
+    return re.sub(r"=[ \t]*\n[ \t]*", "= ", text)
+
+
+_VALUE_LINE_RE = re.compile(r"^[ \t]*=[ \t]*(\S.*)$")
+
+
+def _assignment_for(name: str, text: str) -> str:
+    """The `name = value` line a slide carried, however the reading split it.
+
+    Three shapes turn up: one line, the name and the value on two lines, and a
+    boxed variable where the value is read above the name it belongs to. The
+    first two are fixed by joining the break; the third is found by looking for
+    the name beside a line that is only a value.
+    """
+    raw = [line.strip() for line in str(text or "").splitlines()]
+    for line in raw:
+        found = _ASSIGNMENT_RE.match(line)
+        if found and found.group(1) == name:
+            return line
+
+    for index, line in enumerate(raw):
+        value = _VALUE_LINE_RE.match(line)
+        if not value:
+            continue
+        around = raw[index + 1 : index + 2] + list(reversed(raw[max(0, index - 2) : index]))
+        if name in around:
+            return f"{name} = {value.group(1).strip()}"
+
+    for line in (part.strip() for part in _collapse_wrapped_equals(text).splitlines()):
+        found = _ASSIGNMENT_RE.match(line)
+        if found and found.group(1) == name:
+            return line
+    return ""
+
+
+def _with_assignment(code: str, text: str) -> str:
+    """`print(number)` on its own is the second half of the example, not the example.
+
+    A slide sets a value and then prints it, and the two lines are read as two
+    snippets because the editor's own chrome sits between them in the OCR text.
+    A reader handed only the print sees the line that fails, not the programme
+    that worked, so the assignment the same screen carried is put back in front.
+    """
+    lines = [line.strip() for line in str(code or "").splitlines() if line.strip()]
+    if len(lines) != 1:
+        return code
+    call = re.match(r"print\(\s*([A-Za-z_]\w*)\s*\)$", lines[0])
+    if not call:
+        return code
+    assignment = _assignment_for(call.group(1), text)
+    if not assignment or assignment == lines[0]:
+        return code
+    return f"{assignment}\n{lines[0]}"
+
+
 _LEAD_LABEL_RE = re.compile(
     r"^\s*(?:\[on screen\]|\[\d{1,2}:\d{2}\]\s*(?:Οθόνη|On screen)\b(?:\s*/\s*on screen)?\s*:?)",
     re.IGNORECASE,
@@ -1006,16 +1142,16 @@ def _stamp_seconds(stamp: str) -> int:
     return 10**6
 
 
-def _examples_from_material(material: list, labels: list, limit: int = 12) -> list:
+def _examples_from_material(material: list, limit: int = 12) -> list:
     """The examples list, built from the segments themselves.
 
     Letting the model decide the membership made two runs of the same summary
-    disagree -- three examples one time, five the next -- because the prose had
-    already named some of them and the array is written by the same model that
-    wrote the prose. The segments are the fixed thing: every kept segment whose
-    text contains code is an example, deduplicated by the code itself and ordered
-    by its second. The model is used for what it is good at, the title and the one
-    sentence, matched back to the segment by that same code.
+    disagree -- three examples one time, five the next -- because the array was
+    written by the same model that wrote the prose and it forgot whichever one it
+    had already described. The segments are the fixed thing: every kept segment
+    whose text contains code is a candidate, deduplicated by the code itself and
+    ordered by its second. The model is used for what it is good at: deciding
+    which section each example belongs to.
     """
     rows = []
     codes = []
@@ -1031,14 +1167,16 @@ def _examples_from_material(material: list, labels: list, limit: int = 12) -> li
             found = re.match(r"\s*\[(\d{1,2}):(\d{2})\]", payload.get("text") or "")
             if found:
                 start = int(found.group(1)) * 60 + int(found.group(2))
-        # A zero is not a timestamp, it is a segment indexed before the times were
-        # kept: saying "0:00" for the fourth example would be a lie.
+        # A zero is a real moment (the first slide is on screen at 0:00 only when
+        # the segment says so), so the test is whether the payload carried a time
+        # at all, not whether that time is positive.
         stamp = (
             f"{int(start) // 60}:{int(start) % 60:02d}"
-            if isinstance(start, (int, float)) and start > 0
+            if isinstance(start, (int, float)) and start >= 0
             else ""
         )
         for code in _code_blocks(payload.get("text") or ""):
+            code = _with_assignment(code, payload.get("text") or "")
             key = code.replace(" ", "").lower()
             if key in codes:
                 continue
@@ -1048,98 +1186,466 @@ def _examples_from_material(material: list, labels: list, limit: int = 12) -> li
             # so the list read differently every time even when it held the same
             # examples. The list is built from the segments, and a list built from
             # the same segments says the same thing tomorrow.
-            label = {}
-            title = " ".join(str(label.get("title") or "").split()) or _title_for_code(code)
-            detail = " ".join(str(label.get("detail") or "").split()) or _clean_detail(
-                payload.get("text") or ""
+            rows.append(
+                {
+                    "t": stamp,
+                    "title": _title_for_code(code),
+                    "detail": _clean_detail(payload.get("text") or ""),
+                    "code": code,
+                }
             )
-            rows.append({"t": stamp, "title": title, "detail": detail, "code": code})
 
     rows.sort(key=lambda item: _stamp_seconds(item.get("t")))
     return rows[:limit]
 
 
-def _render_examples(answer: str, language: str = "Greek", material: list | None = None) -> str:
-    """Render the examples list ourselves, from the array the model returns.
+def _balanced_code(code: str) -> bool:
+    """False for code a frame cut in half.
 
-    The model finds the examples well and formats them inconsistently: one reply
-    numbered them, the next repeated half in the prose, the next left the third
-    out because the slide was crowded. So it is asked for data, not styling: a
-    JSON array of {t, title, detail, code}. The numbered list, its order and its
-    punctuation are produced here.
-
-    A reply that runs out of budget mid-array is handled too: the complete
-    objects are salvaged, and every json block is removed from the prose whether
-    it parsed or not, because a reader must never see the raw array -- that is
-    what the second summary did, twice, when the continuation started it again.
+    OCR of a line that is still being typed, or of a line under the text cursor,
+    comes back with an unbalanced quote -- `print('Hello World!")` -- and a
+    reader takes that for the code the lecturer wrote.
     """
-    text = answer or ""
-    blocks = list(_EXAMPLES_BLOCK_RE.finditer(text))
-    items = []
-    for block in blocks:
-        try:
-            parsed = json.loads(block.group(1))
-        except ValueError:
-            continue
-        if isinstance(parsed, list) and parsed:
-            items = [item for item in parsed if isinstance(item, dict)]
-            break
-    if not items:
-        for block in blocks:
-            items.extend(_salvage_objects(block.group(1)))
+    for mark in ("'", '"'):
+        if code.count(mark) % 2:
+            return False
+    return code.count("(") == code.count(")")
 
-    # Unique by second and code: a continuation can repeat the array from the top.
-    unique = []
+
+def _code_letters(code: str) -> str:
+    """The code with everything a re-typing can change taken out.
+
+    Whitespace, quote style and line breaks differ between two readings of the
+    same line; the letters and digits do not. This is what "is this example
+    already in the answer?" is asked against.
+    """
+    return re.sub(r"\W+", "", str(code or "")).lower()
+
+
+def _longest_literal(code: str) -> str:
+    """The longest quoted string in a block, which is usually its subject."""
+    found = re.findall(r"[\"']([^\"'\n]{3,80})[\"']", str(code or ""))
+    return max(found, key=len) if found else ""
+
+
+# How close two readings have to be to be the same screen, seen twice. A slide
+# stays up for minutes; a program typed two minutes later is a different example.
+FRAGMENT_WINDOW_SEC = int(os.getenv("FRAME_FRAGMENT_WINDOW_SEC", "120") or "120")
+
+
+def _flat_code(code: str) -> str:
+    """The code with the whitespace taken out, for prefix comparison."""
+    return re.sub(r"\s+", "", str(code or "")).lower()
+
+
+def _clean_example_rows(rows: list, limit: int = 10) -> list:
+    """The examples worth showing, once each.
+
+    A frame caught while the lecturer is still typing is not an example: the same
+    program appears at 4:45 with two lines and at 5:00 with three, and the list
+    then tells the reader the video contains two programs. Three rules keep the
+    list honest:
+    - a block whose quotes or parentheses do not close is a frame cut in half;
+    - a block that is a fragment of a reading from the same stretch of screen
+      (its letters are inside the other's, or its text is the beginning of the
+      other's) is that other one. Two minutes apart is not the same stretch: the
+      lecturer has scrolled or typed more by then, and the earlier frame is what
+      the reader was looking at at that moment;
+    - the same program at two moments is one example, whatever order its lines
+      were typed in.
+    Two examples that share a slide and therefore a second are two examples, and
+    both stay: the equivalent-quotes pair and the three-print flow are different
+    lessons about the same slide.
+    """
+    complete = []
+    for row in rows or []:
+        code = str(row.get("code") or "").strip()
+        if len(code) < 6 or not _balanced_code(code):
+            continue
+        complete.append(dict(row, code=code, letters=_code_letters(code)))
+    if not complete:
+        return []
+
+    def is_fragment(row: dict) -> bool:
+        moment = _stamp_seconds(row.get("t"))
+        for other in complete:
+            if other is row or not row["letters"]:
+                continue
+            # Only a reading from the same stretch of screen can be a re-read of
+            # this one. A program at 0:30 and a longer one at 7:30 are two
+            # examples the lecture showed, not one read twice.
+            if abs(_stamp_seconds(other.get("t")) - moment) > FRAGMENT_WINDOW_SEC:
+                continue
+            if row["letters"] in other["letters"]:
+                return True
+            # A name caught half typed: `my_ = "Hello World"` is the beginning of
+            # `my_message = "Hello World"`, and only the second one ran.
+            if _flat_code(other["code"]).startswith(_flat_code(row["code"])):
+                return True
+            mine, theirs = _longest_literal(row["code"]), _longest_literal(other["code"])
+            # One frame caught "Hel" before the rest of the message was typed.
+            if mine and theirs and mine != theirs and theirs.startswith(mine):
+                return True
+        return False
+
+    survivors = [row for row in complete if not is_fragment(row)]
+
     seen = set()
-    for item in items:
-        key = (str(item.get("t") or ""), str(item.get("code") or "")[:80])
+    unique = []
+    for row in survivors:
+        lines = sorted(
+            _code_letters(line) for line in row["code"].splitlines() if line.strip()
+        )
+        key = "|".join(lines)
         if key in seen:
             continue
         seen.add(key)
-        unique.append(item)
-    items = unique
+        unique.append(row)
 
-    if material:
-        # The segments decide who is in the list; the model only labels them.
-        built = _examples_from_material(material, items)
-        if built:
-            items = built
+    unique.sort(key=lambda item: _stamp_seconds(item.get("t")))
+    return unique[:limit]
 
-    # Every block goes, even the ones that did not parse, and an unterminated one
-    # at the end of the reply goes with them.
-    prose = _EXAMPLES_BLOCK_RE.sub("", text)
-    unterminated = prose.find("```json")
-    if unterminated != -1:
-        prose = prose[:unterminated]
-    prose = prose.rstrip()
 
-    if not items:
-        return prose
+def _example_block_text(row: dict) -> str:
+    """One example as it appears inside a section: the code, and nothing else.
 
-    rows = []
-    for index, item in enumerate(items, start=1):
-        title = " ".join(str(item.get("title") or "").split())
-        detail = " ".join(str(item.get("detail") or "").split())
-        code = str(item.get("code") or "").strip()
-        stamp = str(item.get("t") or "").strip()
-        if not title and not code:
+    No caption. The sentence above the block already tells the reader what they
+    are looking at, and a title row with the moment on it would repeat the
+    timestamp the paragraph ends with, in a second place.
+    """
+    code = str(row.get("code") or "").strip()
+    fence = "python" if re.search(r"^\s*(?:print\(|[A-Za-z_]\w*\s*=|for |if |def )", code) else ""
+    return f"```{fence}\n{code}\n```"
+
+
+_MARKER_RE = re.compile(r"\[\[\s*example\s*[:\-]?\s*(\d+)\s*\]\]", re.IGNORECASE)
+
+
+_HEADING_TIME_RE = re.compile(r"^\s*#{1,6}\s*`?(\d{1,2}):([0-5]\d)")
+
+_CITATION_TIME_RE = re.compile(r"`?(\d{1,2}):([0-5]\d)(?::([0-5]\d))?`?")
+
+
+def _block_prose(block: str) -> str:
+    """The sentences of a block: no heading line, nothing inside a fence.
+
+    A time in a snippet is part of the snippet. A heading carries no time of its
+    own any more, and when it did it was the section's, not a citation.
+    """
+    body = "".join(re.split(r"```", str(block or ""))[0::2])
+    lines = [line for line in body.splitlines() if not line.lstrip().startswith("#")]
+    return "\n".join(lines).strip()
+
+
+def _first_moment(text: str) -> float | None:
+    """The first citation inside a paragraph, as seconds.
+
+    A summary names the moment in the text, not in the heading, so the paragraph
+    is where a section's start can be read from.
+    """
+    found = _CITATION_TIME_RE.search(_block_prose(text))
+    if not found:
+        return None
+    if found.group(3) is not None:
+        return int(found.group(1)) * 3600 + int(found.group(2)) * 60 + int(found.group(3))
+    return int(found.group(1)) * 60 + int(found.group(2))
+
+
+def _sections(prose: str) -> list[dict]:
+    """Every `###` section: which blocks it spans, its text, and its moment.
+
+    A summary of a recording is a walk through it, so each of its stretches has a
+    second on it. That second decides where an example goes: the code belongs in
+    the stretch it appeared in, not in the paragraph that happens to use the same
+    words. The heading may carry the second (older answers did); when it does
+    not, the first citation in the section's text does.
+    """
+    blocks = prose.split("\n\n")
+    starts = [index for index, block in enumerate(blocks) if block.lstrip().startswith("#")]
+    if not starts:
+        return [{"start": 0, "end": len(blocks) - 1, "text": prose, "seconds": None}]
+
+    sections = []
+    for position, start in enumerate(starts):
+        end = starts[position + 1] - 1 if position + 1 < len(starts) else len(blocks) - 1
+        found = _HEADING_TIME_RE.match(blocks[start])
+        seconds = int(found.group(1)) * 60 + int(found.group(2)) if found else None
+        if seconds is None:
+            for index in range(start, end + 1):
+                seconds = _first_moment(blocks[index])
+                if seconds is not None:
+                    break
+        sections.append(
+            {"start": start, "end": end, "text": "\n\n".join(blocks[start : end + 1]),
+             "seconds": seconds}
+        )
+    return sections
+
+
+def _paragraph_for_moment(blocks: list, section: dict, seconds: float | None) -> int:
+    """Which block of the section an example of that second goes after.
+
+    Each paragraph ends with the moment it explains, so an example that appears at
+    0:28 belongs after the last paragraph whose citation has already passed: the
+    explanation first, the code it was explaining straight underneath it. A
+    section whose paragraphs carry no time still gets the block after its last
+    paragraph, never between its heading and its text.
+    """
+    chosen = None
+    last_prose = None
+    for index in range(max(section["start"], 0), section["end"] + 1):
+        if not _block_prose(blocks[index]):
             continue
-        heading = f"**{index}.** "
-        if stamp:
-            heading += f"`{stamp}` — "
-        heading += f"**{title or 'Παράδειγμα'}**"
-        row = heading
-        if detail:
-            row += f"\n{detail}"
-        if code:
-            row += "\n\n```\n" + code + "\n```"
-        rows.append(row)
+        last_prose = index
+        if seconds is None:
+            continue
+        moment = _first_moment(blocks[index])
+        if moment is not None and moment <= seconds:
+            chosen = index
+    if chosen is not None:
+        return chosen
+    return last_prose if last_prose is not None else section["end"]
+
+
+def _best_section(sections: list, row: dict):
+    """The section that talks about this example, by the words in its code."""
+    literal = _longest_literal(row.get("code"))
+    words = [
+        word
+        for word in re.findall(r"[^\W\d_]{4,}", str(row.get("title") or "") + " " + literal)
+        if word.lower() not in {"print", "παράδειγμα", "γραμμές"}
+    ]
+    best, best_score = None, 0
+    for section in sections:
+        text = section["text"].lower()
+        score = 0
+        if literal and literal.lower() in text:
+            score += 10
+        score += sum(1 for word in words if word.lower() in text)
+        if score > best_score:
+            best, best_score = section, score
+    return best if best_score > 0 else None
+
+
+def _section_for_moment(sections: list, seconds: float | None):
+    """The stretch of the walk that covers this second."""
+    if seconds is None:
+        return None
+    timed = [section for section in sections if section["seconds"] is not None]
+    if not timed:
+        return None
+    covering = [section for section in timed if section["seconds"] <= seconds]
+    if covering:
+        return covering[-1]
+    # Before the first timestamped heading: it belongs to the opening.
+    return timed[0] if seconds <= timed[0]["seconds"] else None
+
+
+_MODEL_FENCE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
+
+# Fences that are not code samples. A diagram is the point of the answer, not a
+# retyped example: matching it against the record and dropping it because the
+# OCR never read a DOT file would delete the picture the reader was promised.
+_NON_CODE_FENCES = {
+    "dot",
+    "graphviz",
+    "diagram",
+    "svg",
+    "xml",
+    "html",
+    "mermaid",
+    "latex",
+    "tex",
+    "math",
+    "json",
+    "text",
+}
+
+
+def _match_row_for_block(block_code: str, rows: list, used: set):
+    """Which example a block the model wrote is trying to be, if any."""
+    letters = _code_letters(block_code)
+    best, best_ratio = None, 0.0
+    for index, row in enumerate(rows):
+        if index in used:
+            continue
+        ratio = difflib.SequenceMatcher(None, letters, _code_letters(row.get("code"))).ratio()
+        if ratio > best_ratio:
+            best, best_ratio = index, ratio
+    return best if best_ratio >= 0.6 else None
+
+
+def _from_the_record(block_code: str, source_letters: str) -> bool:
+    """True when a block is a short piece of the screen the model merely copied.
+
+    A block that matches no example can still be the terminal transcript of the
+    frame, which is worth keeping. The test is the record: every line of it has to
+    exist in what the OCR read, it has to be short, and it has to look like code
+    or output rather than a slide's bullet text pasted into a fence.
+    """
+    if not source_letters:
+        return False
+    text = str(block_code or "").strip()
+    if not text or len(text) > 600:
+        return False
+    lines = [line for line in text.splitlines() if len(line.strip()) >= 3]
+    if not lines or len(lines) > 8:
+        return False
+    if not all(_code_letters(line) in source_letters for line in lines):
+        return False
+    looks_like_code = sum(
+        1
+        for line in lines
+        if _CODE_LINE_RE.match(line.strip())
+        or re.search(r"(exe|\.py\b|exit code|>>>|\$ |C:\\)", line)
+    )
+    return looks_like_code * 2 >= len(lines)
+
+
+_ADJACENT_FENCES_RE = re.compile(
+    r"```([^\n`]*)\n(.*?)\n```[ \t]*\n{1,2}```([^\n`]*)\n(.*?)\n```", re.S
+)
+
+
+def _merge_adjacent_blocks(text: str) -> str:
+    """Two fences with nothing between them are one snippet cut in two.
+
+    A screen that holds two snippets is read as two examples, and the summary
+    then writes two markers on consecutive lines: the reader meets two boxes with
+    no sentence between them, which looks like a mistake even when both are exact.
+    Joining them says the same thing the way the editor on screen said it.
+    """
+    def join(match):
+        first_language, first_code, second_language, second_code = match.groups()
+        languages = {first_language.strip().lower(), second_language.strip().lower()}
+        # Only the same kind of block is one snippet. A DOT graph that happens to
+        # sit next to a Python example is not the second half of it.
+        if len(languages) != 1 or languages & _NON_CODE_FENCES:
+            return match.group(0)
+        language = first_language
+        lines = []
+        for line in (
+            first_code.rstrip("\n").splitlines() + second_code.rstrip("\n").splitlines()
+        ):
+            if not lines or lines[-1] != line:
+                lines.append(line)
+        return f"```{language}\n" + "\n".join(lines) + "\n```"
+
+    previous = None
+    while previous != text:
+        previous = text
+        text = _ADJACENT_FENCES_RE.sub(join, text)
+    return text
+
+
+def _insert_examples(
+    answer: str, rows: list, language: str = "Greek", source_text: str = ""
+) -> str:
+    """Put every example, as a code block, at its moment in the walk-through.
+
+    The model writes the summary and a marker (`[[example:3]]`) where the example
+    belongs; it never writes the code, because a retyped line stops being the line
+    on screen. A marker that never arrives is not a lost example: the block goes
+    into the section whose moment covers the example's own second, which is where
+    the reader is already walking. Only a summary with no timestamps at all falls
+    back to matching words, and only a section that matches nothing leaves the
+    block for the end.
+    """
+    text = _EXAMPLES_BLOCK_RE.sub("", str(answer or ""))
+    unterminated = text.find("```json")
+    if unterminated != -1:
+        text = text[:unterminated]
+    text = text.rstrip()
 
     if not rows:
-        return prose
+        return _MARKER_RE.sub("", text)
 
-    heading = "Παραδείγματα" if str(language or "").lower().startswith("greek") else "Examples"
-    return f"{prose}\n\n## {heading}\n\n" + "\n\n".join(rows) + "\n"
+    # The model was told not to write code, and the code it writes is its own
+    # reconstruction: print("Hello World") where the screen had
+    # print("Hello World!"), "How are you" where the lecturer typed "how are
+    # you". A block that is trying to be an example we hold is replaced by the
+    # real one, in the same place, so the sentence that introduces it still
+    # introduces something. A block that is text the screen carried (a terminal
+    # transcript) stays as it is. Anything else was invented and goes.
+    source_letters = _code_letters(source_text)
+    placed = 0
+    used = set()
+
+    def _model_block(match):
+        nonlocal placed
+        language = (match.group(1) or "").strip().lower().split(" ")[0]
+        code = match.group(2)
+        if language in _NON_CODE_FENCES:
+            return match.group(0)
+        index = _match_row_for_block(code, rows, used)
+        if index is not None:
+            used.add(index)
+            placed += 1
+            return "\n\n" + _example_block_text(rows[index]) + "\n\n"
+        if _from_the_record(code, source_letters):
+            return match.group(0)
+        return ""
+
+    text = _MODEL_FENCE_RE.sub(_model_block, text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+
+    def _replace(match):
+        nonlocal placed
+        try:
+            index = int(match.group(1)) - 1
+        except ValueError:
+            return ""
+        if index < 0 or index >= len(rows):
+            return ""
+        if index in used:
+            return ""
+        used.add(index)
+        placed += 1
+        # A marker sits on its own line; the block needs a paragraph break on
+        # both sides or markdown glues the fence to the sentence above it.
+        return "\n\n" + _example_block_text(rows[index]) + "\n\n"
+
+    text = _MARKER_RE.sub(_replace, text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip("\n")
+
+    leftover = [row for index, row in enumerate(rows) if index not in used]
+    if leftover:
+        blocks = text.split("\n\n")
+        sections = _sections(text)
+        additions = {}
+        still_missing = []
+        for row in leftover:
+            seconds = _stamp_seconds(row.get("t"))
+            if seconds >= 10**6:
+                seconds = None
+            section = _section_for_moment(sections, seconds) or _best_section(sections, row)
+            if section is None:
+                still_missing.append(row)
+                continue
+            # Inside the section, the block follows the paragraph that has
+            # already reached the example's moment: the explanation first, then
+            # the code it was explaining.
+            at = _paragraph_for_moment(blocks, section, seconds)
+            additions.setdefault(at, []).append(row)
+        # Bottom-up, so the indexes of the paragraphs above stay valid, and in
+        # chronological order inside a group: the reader meets the examples in
+        # the order the video showed them.
+        for at, group in sorted(additions.items(), key=lambda item: item[0], reverse=True):
+            group.sort(key=lambda item: _stamp_seconds(item.get("t")))
+            blocks.insert(at + 1, "\n\n".join(_example_block_text(row) for row in group))
+            placed += len(group)
+        text = "\n\n".join(blocks)
+        leftover = still_missing
+
+    if leftover:
+        # No moment and no section that fits: the code still goes in, as its own
+        # block, and without a heading of its own to introduce it.
+        rendered = "\n\n".join(_example_block_text(row) for row in leftover)
+        text = f"{text}\n\n{rendered}"
+        print(f"[Summary] {len(leftover)} example(s) with no moment of their own, appended")
+    text = _merge_adjacent_blocks(text)
+    print(f"[Summary] {placed} example block(s) placed in the walk-through")
+    return text + "\n"
 
 
 def _append_on_screen_examples(candidates, segments, limit=8):
@@ -4180,6 +4686,13 @@ def _ask_impl(req: Question):
 
         _ensure_text_artifacts(current_video_id)
 
+        # The screen is read on a thread after the upload is handed over, so a
+        # question asked in the first seconds of a fresh video used to be answered
+        # from the transcript alone: no slides, no code, and a summary without the
+        # examples the lecturer showed. Waiting for that thread turns a poor
+        # answer into a slightly later one.
+        _wait_for_screen(current_video_id)
+
         summary_mode = (
             _is_summary_request(question)
             or _asks_about_the_material(question)
@@ -4193,13 +4706,14 @@ def _ask_impl(req: Question):
             # sees the whole video, not just segments close to the word
             # "summary" in embedding space.
             all_segments = scroll_all_text(video_id=current_video_id)
+            video_points = all_segments
             transcript_text = " ".join(
                 (p.payload.get("text") or "").strip()
                 for p in all_segments
                 if (p.payload.get("text") or "").strip()
             )
             if transcript_text:
-                answer_language = _detect_transcript_language(transcript_text)
+                answer_language = _video_language(transcript_text) or answer_language
 
             # A summary that skips an example is the one thing a reader will
             # notice, so the examples are never sampled away: every segment that
@@ -4216,15 +4730,20 @@ def _ask_impl(req: Question):
                 material + rest,
                 key=lambda p: (p.payload.get("start") or 0, p.payload.get("end") or 0),
             )
+            # The examples the screen really showed, cleaned of half-typed frames
+            # and duplicates, are handed to the model as fixed data: it decides
+            # which section each one belongs to, not which ones exist.
+            summary_examples = _clean_example_rows(_examples_from_material(material))
             print(
                 f"[Summary] {len(material)} example/screen segments kept, "
-                f"{len(all_segments)} total"
+                f"{len(all_segments)} total, {len(summary_examples)} examples"
             )
 
             text_results = all_segments
             sorted_results = all_segments
             context_candidates = all_segments
         else:
+            summary_examples = []
             query_embedding = embed_query(question)
             all_points = []
             text_results = search_text(query_embedding, limit=12, video_id=current_video_id)
@@ -4299,6 +4818,11 @@ def _ask_impl(req: Question):
             except Exception as hybrid_error:
                 print(f"[Retrieval] hybrid rerank failed: {hybrid_error}")
 
+            # Every segment of the recording, for the one thing that has to be
+            # judged from the whole of it rather than from the retrieved window:
+            # the language it is spoken in.
+            video_points = all_points
+
             CONTEXT_MIN_SCORE = 0.15
             context_candidates = [
                 r for r in text_results if r.score >= CONTEXT_MIN_SCORE
@@ -4370,8 +4894,27 @@ def _ask_impl(req: Question):
         # this app holds, and stdout lands in `docker logs` with no retention.
         print(f"[Ask] context {len(context)} chars, video {current_video_id}")
 
-        if summary_mode and context:
-            answer_language = _detect_transcript_language(context)
+        # The answer speaks the language of the recording, not the language of
+        # the question. The slides, the code and the lecturer's terms are in one
+        # language, and a Greek question about an English lecture that comes back
+        # in Greek makes the reader translate every term twice.
+        #
+        # The speech is the evidence, not the screen, and the whole recording is
+        # the evidence, not the retrieved window: a Greek programming lecture
+        # carries slide after slide of English code, and an English question about
+        # it retrieves those slides and nothing else. When there is no speech to
+        # judge (a video whose sound was never read), the context decides; when
+        # there is nothing at all, the question still decides, because general
+        # knowledge is answered in the reader's own language.
+        speech_text = " ".join(
+            (getattr(point, "payload", {}) or {}).get("text") or ""
+            for point in (video_points or context_candidates)
+            if not _is_screen_payload(getattr(point, "payload", {}) or {})
+        )
+        video_language = _video_language(speech_text or context)
+        if video_language:
+            answer_language = video_language
+        print(f"[Ask] answering in {answer_language}")
 
         transcript_available = bool(context.strip())
 
@@ -4433,15 +4976,25 @@ def _ask_impl(req: Question):
                 answer_language=answer_language,
                 summary_mode=summary_mode,
                 transcript_available=transcript_available,
+                examples=summary_examples,
             )
         except Exception as e:
             print(f"LLM error: {e}")
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
 
         if summary_mode:
-            # One list, in one order, every time: the model returns the examples
-            # as data and this writes the list.
-            answer = _render_examples(answer, answer_language, material)
+            # The walk is the model's; every code block in it comes from the
+            # record. A block the model wrote that is trying to be one of ours is
+            # swapped for the real one in the same place, which keeps the sentence
+            # that introduces it meaningful.
+            record_text = "\n".join(
+                (point.payload.get("text") or "")
+                for point in sorted_results
+                if _is_screen_payload(point.payload)
+            )
+            answer = _insert_examples(
+                answer, summary_examples, answer_language, source_text=record_text
+            )
 
         # The LLM writes inline `mm:ss` markers (in backticks) citing the
         # excerpts it was given. It paraphrases those "[mm:ss-mm:ss]" tags and
@@ -7030,6 +7583,138 @@ async def api_document_notes(req: DocumentStudyRequest, request: Request):
 class ConsentUpdate(BaseModel):
     china_transfer: bool | None = None
     marketing: bool | None = None
+
+
+# --- the contact form ------------------------------------------------------
+# A public endpoint, which is exactly the kind that gets filled with links by
+# machines. Three cheap defences, no CAPTCHA: a hidden field a person never sees,
+# a per-address window, and a size cap on every field. What survives is appended
+# to state/contact.jsonl so the message is not lost if logging is rotated, and
+# the address is stored hashed: the message is what we need, the visitor's IP is
+# not ours to keep.
+
+CONTACT_LOG = BASE_DIR / "state" / "contact.jsonl"
+CONTACT_JOURNAL = BASE_DIR / "state" / "contact.json"  # the window, kept across restarts
+CONTACT_WINDOW_SEC = 600
+CONTACT_WINDOW_MAX = 5
+_contact_lock = threading.Lock()
+
+
+class ContactMessage(BaseModel):
+    name: str = ""
+    email: str = ""
+    company: str = ""
+    topic: str = ""
+    message: str = ""
+    consent: bool = False
+    sent_at: float | None = None
+    opened_at: float | None = None
+    website: str = ""
+
+
+def _contact_ip(request: Request) -> str:
+    """The visitor's address, as Caddy passes it on."""
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return getattr(request.client, "host", "") or "unknown"
+
+
+def _contact_recent(ip: str) -> int:
+    """How many messages this address sent inside the window, or -1 if unknown."""
+    now = time.time()
+    try:
+        store = json.loads(CONTACT_JOURNAL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        store = {}
+    stamps = [stamp for stamp in store.get(ip, []) if now - stamp < CONTACT_WINDOW_SEC]
+    store[ip] = stamps
+    return len(stamps)
+
+
+def _contact_record(ip: str) -> None:
+    now = time.time()
+    try:
+        store = json.loads(CONTACT_JOURNAL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        store = {}
+    # The window is small, so the file is too; old addresses are dropped as it
+    # is written rather than by a sweeper nobody would remember to run.
+    store = {
+        address: [stamp for stamp in stamps if now - stamp < CONTACT_WINDOW_SEC]
+        for address, stamps in store.items()
+    }
+    store.setdefault(ip, []).append(now)
+    CONTACT_JOURNAL.write_text(json.dumps(store), encoding="utf-8")
+
+
+@app.post("/api/contact/")
+@app.post("/api/contact")
+async def api_contact(request: Request, req: ContactMessage):
+    """Take a message from the contact page.
+
+    The page's own validation is for the reader's benefit; this one is the one
+    that holds, because the endpoint answers the internet and not just the page.
+    """
+    name = " ".join((req.name or "").split())[:120]
+    email = (req.email or "").strip()[:200]
+    company = " ".join((req.company or "").split())[:160]
+    topic = (req.topic or "").strip()[:40] or "general"
+    message = (req.message or "").strip()[:4000]
+
+    if (req.website or "").strip():
+        # A bot filled the field it could see. Accept the request, store nothing:
+        # telling it why would only teach it to leave the field empty.
+        print("[Contact] honeypot, dropped")
+        return {"ok": True, "id": uuid.uuid4().hex}
+
+    if len(message) < 20:
+        raise HTTPException(status_code=422, detail="The message is too short.")
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$", email):
+        raise HTTPException(status_code=422, detail="That email address does not look right.")
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="We need a name to reply to.")
+    if not req.consent:
+        raise HTTPException(status_code=422, detail="Consent is required before we can read the message.")
+
+    # A form opened and sent within a second is not a person typing a paragraph.
+    if isinstance(req.opened_at, (int, float)) and isinstance(req.sent_at, (int, float)):
+        if req.sent_at - req.opened_at < 2.5:
+            print("[Contact] sent too fast, dropped")
+            return {"ok": True, "id": uuid.uuid4().hex}
+
+    ip = _contact_ip(request)
+    with _contact_lock:
+        if _contact_recent(ip) >= CONTACT_WINDOW_MAX:
+            raise HTTPException(
+                status_code=429,
+                detail="That is a lot of messages in a short time. Try again in a few minutes.",
+            )
+        _contact_record(ip)
+
+    entry = {
+        "id": uuid.uuid4().hex,
+        "received_at": time.time(),
+        "name": name,
+        "email": email,
+        "company": company,
+        "topic": topic,
+        "message": message,
+        "ip_hash": hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16],
+        "user_agent": (request.headers.get("user-agent") or "")[:200],
+    }
+    try:
+        CONTACT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with CONTACT_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as error:
+        print(f"[Contact] could not write the message: {error}")
+        raise HTTPException(status_code=503, detail="We could not save that message. Try again or email us.")
+
+    # The message itself never goes to the logs: it is a stranger's words, and
+    # stdout has no retention. The id is enough to find it in the file.
+    print(f"[Contact] {entry['id']} from {topic} ({len(message)} chars)")
+    return {"ok": True, "id": entry["id"]}
 
 
 class AccountDeleteRequest(BaseModel):
