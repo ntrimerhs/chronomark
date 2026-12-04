@@ -17,6 +17,19 @@ import '../styles/contact.css'
    a modal over a contact form hides the one thing the reader wants to re-read,
    which is what they wrote. */
 
+// The landing page's orbs: the same seven, the same twelve second drift. The page
+// is meant to feel like a room of the same building, and the colour behind the
+// card is most of that.
+const ORBS = [
+  ['is-indigo'],
+  ['is-cyan'],
+  ['is-amber'],
+  ['is-magenta'],
+  ['is-emerald'],
+  ['is-violet'],
+  ['is-aqua'],
+]
+
 const TOPICS = [
   ['course', 'A course or lecture series'],
   ['team', 'A team plan'],
@@ -135,6 +148,13 @@ export default function ContactPage() {
 
   return (
     <div className="cm-contact">
+      <div className="cm-orbits" aria-hidden="true">
+        <div className="cm-flare" />
+        {ORBS.map(([colour]) => (
+          <div key={colour} className={`cm-orb ${colour}`} />
+        ))}
+        <div className="cm-veil" />
+      </div>
       <PulseHeader inline />
       <main className="cm-contact-main">
         <section className="cm-contact-hero">

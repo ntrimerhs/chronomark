@@ -7,6 +7,8 @@
    (32px panels, hairline of accent at 16% alpha). */
 
 .cm-contact {
+  position: relative;
+  isolation: isolate;
   --bg: #0b0b12;
   --surface: #141420;
   --raised: #1b1b2b;
@@ -27,6 +29,229 @@
 .cm-contact ::selection {
   background: rgba(168, 162, 255, 0.28);
   color: var(--ink);
+}
+
+/* --- orbs ----------------------------------------------------------------- */
+
+/* Borrowed whole from the landing page: same sizes, same colours, same twelve
+   second drift, so the two pages read as one place. Fixed behind everything,
+   never in the way of a click. */
+
+.cm-orbits {
+  position: fixed;
+  inset: 0;
+  z-index: 0;
+  overflow: hidden;
+  pointer-events: none;
+}
+
+.cm-flare {
+  position: absolute;
+  top: 48%;
+  left: 50%;
+  width: 340px;
+  height: 340px;
+  border-radius: 50%;
+  background: #6f63d9;
+  filter: blur(60px);
+  mix-blend-mode: screen;
+  transform: translate(-50%, -50%);
+  animation: cm-focal 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb {
+  position: absolute;
+  border-radius: 50%;
+  mix-blend-mode: screen;
+}
+
+.cm-orb.is-indigo {
+  top: 8%;
+  left: 8%;
+  width: 220px;
+  height: 220px;
+  background: #6f63d9;
+  filter: blur(48px);
+  animation: cm-orb-1 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-cyan {
+  top: 6%;
+  right: 18%;
+  width: 200px;
+  height: 200px;
+  background: #00f0ff;
+  filter: blur(48px);
+  animation: cm-orb-2 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-amber {
+  top: 38%;
+  left: 4%;
+  width: 190px;
+  height: 190px;
+  background: #f59e0b;
+  filter: blur(48px);
+  animation: cm-orb-3 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-magenta {
+  top: 35%;
+  right: 6%;
+  width: 210px;
+  height: 210px;
+  background: #ff2e93;
+  filter: blur(50px);
+  animation: cm-orb-4 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-emerald {
+  bottom: 10%;
+  left: 10%;
+  width: 190px;
+  height: 190px;
+  background: #10b981;
+  filter: blur(48px);
+  animation: cm-orb-5 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-violet {
+  bottom: 8%;
+  right: 12%;
+  width: 230px;
+  height: 230px;
+  background: #7928ca;
+  filter: blur(52px);
+  animation: cm-orb-6 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-orb.is-aqua {
+  bottom: 22%;
+  left: 48%;
+  width: 160px;
+  height: 160px;
+  background: #00f0ff;
+  filter: blur(48px);
+  transform: translateX(-50%);
+  animation: cm-orb-7 12s cubic-bezier(0.45, 0.05, 0.55, 0.95) infinite;
+}
+
+.cm-veil {
+  position: absolute;
+  inset: 0;
+  background: rgba(13, 13, 25, 0.4);
+  -webkit-backdrop-filter: blur(2px);
+  backdrop-filter: blur(2px);
+}
+
+/* Everything the reader touches sits above the colour. */
+.cm-contact .ph,
+.cm-contact-main {
+  position: relative;
+  z-index: 1;
+}
+
+@keyframes cm-orb-1 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(calc(34vw - 8vw), calc(44vh - 8vh), 0) scale(1.45);
+    opacity: 0.85;
+    filter: blur(38px);
+  }
+}
+
+@keyframes cm-orb-2 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.5;
+  }
+  50% {
+    transform: translate3d(-14vw, 38vh, 0) scale(1.4);
+    opacity: 0.85;
+    filter: blur(36px);
+  }
+}
+
+@keyframes cm-orb-3 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(42vw, 8vh, 0) scale(1.35);
+    opacity: 0.8;
+    filter: blur(38px);
+  }
+}
+
+@keyframes cm-orb-4 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.5;
+  }
+  50% {
+    transform: translate3d(-38vw, 11vh, 0) scale(1.4);
+    opacity: 0.85;
+    filter: blur(38px);
+  }
+}
+
+@keyframes cm-orb-5 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.45;
+  }
+  50% {
+    transform: translate3d(30vw, -30vh, 0) scale(1.35);
+    opacity: 0.8;
+    filter: blur(40px);
+  }
+}
+
+@keyframes cm-orb-6 {
+  0%,
+  100% {
+    transform: translate3d(0, 0, 0) scale(1);
+    opacity: 0.55;
+  }
+  50% {
+    transform: translate3d(-26vw, -34vh, 0) scale(1.5);
+    opacity: 0.9;
+    filter: blur(42px);
+  }
+}
+
+@keyframes cm-orb-7 {
+  0%,
+  100% {
+    transform: translateX(-50%) translate3d(0, 0, 0) scale(1);
+    opacity: 0.4;
+  }
+  50% {
+    transform: translateX(-50%) translate3d(0, -4vh, 0) scale(1.5);
+    opacity: 0.95;
+    filter: blur(32px);
+  }
+}
+
+@keyframes cm-focal {
+  0%,
+  100% {
+    opacity: 0.15;
+    transform: translate(-50%, -50%) scale(0.85);
+  }
+  50% {
+    opacity: 0.65;
+    transform: translate(-50%, -50%) scale(1.3);
+  }
 }
 
 /* --- shell ---------------------------------------------------------------- */
@@ -83,7 +308,9 @@
 .cm-contact-card {
   padding: 32px;
   border-radius: 32px;
-  background: var(--surface);
+  background: rgba(20, 20, 32, 0.72);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
   border: 1px solid rgba(168, 162, 255, 0.16);
   box-shadow: 0 40px 80px rgba(11, 11, 18, 0.45);
 }
@@ -128,7 +355,7 @@
   font-family: inherit;
   font-size: 15px;
   color: var(--ink);
-  background: var(--bg);
+  background: rgba(11, 11, 18, 0.78);
   border: 1px solid var(--line);
   border-radius: 14px;
   transition: border-color 140ms ease, background 140ms ease;
@@ -369,7 +596,9 @@
   gap: 26px;
   padding: 30px;
   border-radius: 32px;
-  background: rgba(20, 20, 32, 0.72);
+  background: rgba(20, 20, 32, 0.6);
+  -webkit-backdrop-filter: blur(24px);
+  backdrop-filter: blur(24px);
   border: 1px solid rgba(168, 162, 255, 0.12);
 }
 
@@ -585,5 +814,10 @@
 @media (prefers-reduced-motion: reduce) {
   .cm-contact * {
     transition: none !important;
+  }
+
+  .cm-orb,
+  .cm-flare {
+    animation: none !important;
   }
 }
