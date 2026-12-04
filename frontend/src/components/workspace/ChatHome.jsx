@@ -22,6 +22,7 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import { needsChunkedUpload, uploadVideoInParts } from '../../lib/chunkedUpload.js'
 import { needsDirectUpload, uploadVideoDirect } from '../../lib/directUpload.js'
+import { takePendingUpload } from '../../lib/pendingUpload.js'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
 import DocxViewer from '../common/DocxViewer.jsx'
@@ -900,6 +901,16 @@ export default function ChatHome() {
     },
     [busy, library, openDocument, openVideo, say, waitForJob],
   )
+
+  // A file picked on the landing page arrives here, and the analysis starts by
+  // itself: the visitor pressed attach, not attach and then submit again.
+  const tookPending = useRef(false)
+  useEffect(() => {
+    if (tookPending.current) return
+    tookPending.current = true
+    const pending = takePendingUpload()
+    if (pending) takeFile(pending)
+  }, [takeFile])
 
   /* Stop: the socket is aborted, the typewriter is told there is no more to
      come, and whatever has already arrived stays on screen. */
