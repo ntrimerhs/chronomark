@@ -51,6 +51,14 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     const root = document.getElementById('root')
 
     const read = () => {
+      // No landing sections here (the contact page, the legal pages): nothing in
+      // the bar is a section, so nothing is lit. `NAV[0][1]` used to be the
+      // default, which lit Platform on every page that was not the landing.
+      if (!document.getElementById(NAV[0][1])) {
+        setCurrent('')
+        return
+      }
+
       let found = NAV[0][1]
       NAV.forEach(([, id]) => {
         const element = document.getElementById(id)
