@@ -752,32 +752,6 @@
   color: var(--muted);
 }
 
-/* --- closing -------------------------------------------------------------- */
-
-.cm-contact-close {
-  margin-top: 64px;
-  padding: 28px 32px;
-  border-radius: 24px;
-  background: var(--surface);
-  border: 1px solid rgba(168, 162, 255, 0.12);
-}
-
-.cm-contact-close p {
-  margin: 0;
-  font-size: 14px;
-  color: var(--muted);
-}
-
-.cm-contact-close a {
-  color: var(--accent-lite);
-  text-decoration: none;
-  border-bottom: 1px solid rgba(168, 162, 255, 0.35);
-}
-
-.cm-contact-close a:hover {
-  border-bottom-color: var(--accent-lite);
-}
-
 /* --- focus ---------------------------------------------------------------- */
 
 .cm-contact a:focus-visible {

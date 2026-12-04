@@ -4,6 +4,7 @@ import axios from 'axios'
 import { ArrowRight, Check, Mail } from 'lucide-react'
 import { API_BASE_URL } from '../config'
 import PulseHeader from './PulseHeader.jsx'
+import LandingFooter from './LandingFooter.jsx'
 import '../styles/contact.css'
 
 /* Where a visitor writes to us.
@@ -387,13 +388,9 @@ export default function ContactPage() {
           ))}
         </section>
 
-        <section className="cm-contact-close">
-          <p>
-            Want to see what it does first? <Link to="/">Start from the beginning</Link>, or read
-            the <Link to="/terms">Terms of Service</Link>.
-          </p>
-        </section>
       </main>
+
+      <LandingFooter />
     </div>
   )
 }
