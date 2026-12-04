@@ -31,6 +31,12 @@
 
 /* --- shell ---------------------------------------------------------------- */
 
+/* The shared bar keeps its hairline on the screens it was built for. Here the
+   hero follows it directly, and the line only cuts the page in two. */
+.cm-contact .ph.is-inline {
+  border-bottom: 0;
+}
+
 .cm-contact-main {
   max-width: 1120px;
   margin: 0 auto;
