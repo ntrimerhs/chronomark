@@ -800,7 +800,10 @@ export default function ChatHome() {
         return
       }
 
-      say('user', `${file.name} · ${prettyBytes(file.size)}`)
+      // No line about the file in the thread: the reader picked it, the pane
+      // already shows it, and its name in the transcript was noise that pushed
+      // the actual conversation down. What belongs in the thread is the file's
+      // content, not its filename.
       let chatId = conversationRef.current || conversationId
       try {
         chatId = await ensureConversation()
