@@ -424,7 +424,9 @@
      sit in the middle of it instead of hugging the bar, and the next section
      starts below the fold. */
   min-height: calc(100vh - 170px);
-  padding: 40px 20px 72px;
+  /* Optically lower than the geometric middle: the eye reads a centred block as
+     sitting high when the space above it is a bar and the space below is empty. */
+  padding: 110px 20px 56px;
 }
 
 /* ── wordmark ── */
