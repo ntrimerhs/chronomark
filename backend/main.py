@@ -7585,6 +7585,138 @@ class ConsentUpdate(BaseModel):
     marketing: bool | None = None
 
 
+# --- the contact form ------------------------------------------------------
+# A public endpoint, which is exactly the kind that gets filled with links by
+# machines. Three cheap defences, no CAPTCHA: a hidden field a person never sees,
+# a per-address window, and a size cap on every field. What survives is appended
+# to state/contact.jsonl so the message is not lost if logging is rotated, and
+# the address is stored hashed: the message is what we need, the visitor's IP is
+# not ours to keep.
+
+CONTACT_LOG = BASE_DIR / "state" / "contact.jsonl"
+CONTACT_JOURNAL = BASE_DIR / "state" / "contact.json"  # the window, kept across restarts
+CONTACT_WINDOW_SEC = 600
+CONTACT_WINDOW_MAX = 5
+_contact_lock = threading.Lock()
+
+
+class ContactMessage(BaseModel):
+    name: str = ""
+    email: str = ""
+    company: str = ""
+    topic: str = ""
+    message: str = ""
+    consent: bool = False
+    sent_at: float | None = None
+    opened_at: float | None = None
+    website: str = ""
+
+
+def _contact_ip(request: Request) -> str:
+    """The visitor's address, as Caddy passes it on."""
+    forwarded = (request.headers.get("x-forwarded-for") or "").split(",")[0].strip()
+    if forwarded:
+        return forwarded
+    return getattr(request.client, "host", "") or "unknown"
+
+
+def _contact_recent(ip: str) -> int:
+    """How many messages this address sent inside the window, or -1 if unknown."""
+    now = time.time()
+    try:
+        store = json.loads(CONTACT_JOURNAL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        store = {}
+    stamps = [stamp for stamp in store.get(ip, []) if now - stamp < CONTACT_WINDOW_SEC]
+    store[ip] = stamps
+    return len(stamps)
+
+
+def _contact_record(ip: str) -> None:
+    now = time.time()
+    try:
+        store = json.loads(CONTACT_JOURNAL.read_text(encoding="utf-8"))
+    except (OSError, ValueError):
+        store = {}
+    # The window is small, so the file is too; old addresses are dropped as it
+    # is written rather than by a sweeper nobody would remember to run.
+    store = {
+        address: [stamp for stamp in stamps if now - stamp < CONTACT_WINDOW_SEC]
+        for address, stamps in store.items()
+    }
+    store.setdefault(ip, []).append(now)
+    CONTACT_JOURNAL.write_text(json.dumps(store), encoding="utf-8")
+
+
+@app.post("/api/contact/")
+@app.post("/api/contact")
+async def api_contact(request: Request, req: ContactMessage):
+    """Take a message from the contact page.
+
+    The page's own validation is for the reader's benefit; this one is the one
+    that holds, because the endpoint answers the internet and not just the page.
+    """
+    name = " ".join((req.name or "").split())[:120]
+    email = (req.email or "").strip()[:200]
+    company = " ".join((req.company or "").split())[:160]
+    topic = (req.topic or "").strip()[:40] or "general"
+    message = (req.message or "").strip()[:4000]
+
+    if (req.website or "").strip():
+        # A bot filled the field it could see. Accept the request, store nothing:
+        # telling it why would only teach it to leave the field empty.
+        print("[Contact] honeypot, dropped")
+        return {"ok": True, "id": uuid.uuid4().hex}
+
+    if len(message) < 20:
+        raise HTTPException(status_code=422, detail="The message is too short.")
+    if not re.match(r"^[^@\s]+@[^@\s]+\.[^@\s]{2,}$", email):
+        raise HTTPException(status_code=422, detail="That email address does not look right.")
+    if len(name) < 2:
+        raise HTTPException(status_code=422, detail="We need a name to reply to.")
+    if not req.consent:
+        raise HTTPException(status_code=422, detail="Consent is required before we can read the message.")
+
+    # A form opened and sent within a second is not a person typing a paragraph.
+    if isinstance(req.opened_at, (int, float)) and isinstance(req.sent_at, (int, float)):
+        if 0 < req.sent_at - req.opened_at < 2.5:
+            print("[Contact] sent too fast, dropped")
+            return {"ok": True, "id": uuid.uuid4().hex}
+
+    ip = _contact_ip(request)
+    with _contact_lock:
+        if _contact_recent(ip) >= CONTACT_WINDOW_MAX:
+            raise HTTPException(
+                status_code=429,
+                detail="That is a lot of messages in a short time. Try again in a few minutes.",
+            )
+        _contact_record(ip)
+
+    entry = {
+        "id": uuid.uuid4().hex,
+        "received_at": time.time(),
+        "name": name,
+        "email": email,
+        "company": company,
+        "topic": topic,
+        "message": message,
+        "ip_hash": hashlib.sha256(ip.encode("utf-8")).hexdigest()[:16],
+        "user_agent": (request.headers.get("user-agent") or "")[:200],
+    }
+    try:
+        CONTACT_LOG.parent.mkdir(parents=True, exist_ok=True)
+        with CONTACT_LOG.open("a", encoding="utf-8") as handle:
+            handle.write(json.dumps(entry, ensure_ascii=False) + "\n")
+    except OSError as error:
+        print(f"[Contact] could not write the message: {error}")
+        raise HTTPException(status_code=503, detail="We could not save that message. Try again or email us.")
+
+    # The message itself never goes to the logs: it is a stranger's words, and
+    # stdout has no retention. The id is enough to find it in the file.
+    print(f"[Contact] {entry['id']} from {topic} ({len(message)} chars)")
+    return {"ok": True, "id": entry["id"]}
+
+
 class AccountDeleteRequest(BaseModel):
     confirm: str
 

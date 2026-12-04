@@ -20,6 +20,7 @@ function WorkspaceRoute() {
 }
 import PrivacyPage from './components/PrivacyPage.jsx';
 import TermsPage from './components/TermsPage.jsx';
+import ContactPage from './components/ContactPage.jsx';
 import BackToTop from './components/BackToTop.jsx';
 import { useLocation } from 'react-router-dom';
 import useSmoothScroll from './hooks/useSmoothScroll.js';
@@ -51,6 +52,7 @@ function App() {
         <Route path='/documents' element={<Navigate to='/workspaces' replace />}/>
         <Route path='/privacy' element={<PrivacyPage />}/>
         <Route path='/terms' element={<TermsPage />}/>
+        <Route path='/contact' element={<ContactPage />}/>
         <Route path='/register' element={<AuthPage mode='signup' />}/>
         <Route path='/login' element={<AuthPage mode='signin' />}/>
         {/* The recovery link Supabase mails lands here. The page existed but was
