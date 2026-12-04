@@ -88,10 +88,6 @@ export default function ContactPage() {
 
   useEffect(() => {
     opened.current = Date.now()
-    document.title = 'Contact Β· ChronoMark'
-    return () => {
-      document.title = 'ChronoMark'
-    }
   }, [])
 
   function update(key, value) {
