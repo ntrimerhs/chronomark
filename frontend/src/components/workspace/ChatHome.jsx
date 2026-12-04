@@ -209,6 +209,14 @@ export default function ChatHome() {
      again, mid-sentence, when they come back to it. */
   const threadsRef = useRef(new Map())
   const threadKeyRef = useRef('draft')
+  // The conversation the page is in, kept as a ref as well as state. State is a
+  // render behind: a link that turns into a recording, or a file that arrives
+  // while the question is still being sent, called ensureConversation again with
+  // the old (null) value and got a second, empty chat. The file landed in that
+  // one, the reader kept looking at the first, and the sidebar grew a chat they
+  // never opened.
+  const conversationRef = useRef(null)
+  const creatingRef = useRef(null)
   // Whether the thread follows the end of the answer while it is being written.
   // True until the reader scrolls up, and true again when they scroll back down.
   const pinnedRef = useRef(true)
@@ -527,6 +535,7 @@ export default function ChatHome() {
         timeout: 30000,
       })
       chatRef.current = null
+      conversationRef.current = data.chat_id
       setConversationId(data.chat_id)
       // The file first, so the pane and the thread arrive together.
       await showMatterFor(data)
@@ -543,6 +552,7 @@ export default function ChatHome() {
         // the list stops offering it, and open a fresh thread rather than
         // leaving the previous chat on screen.
         setMatter(null)
+        conversationRef.current = null
         setConversationId(null)
         showThread('draft', [])
         await library.refresh()
@@ -569,22 +579,37 @@ export default function ChatHome() {
 
   /* An upload happens inside a conversation: the one that is open, or a new
      one. It never opens a second chat -- the file is bound to the conversation
-     that is already there. */
+     that is already there.
+
+     One creation, not one per caller: whoever asks while a creation is in flight
+     waits for that same conversation instead of starting another. */
   const ensureConversation = useCallback(async (force = false) => {
-    if (conversationId && !force) return conversationId
-    const { data } = await axios.post(`${API_BASE_URL}/api/conversations`, {}, { timeout: 30000 })
-    const created = data.chat_id
-    if (force) {
-      // The chat that was open is not in the store any more. What is on screen
-      // moves to the new id intact: the reader keeps their thread.
-      threadsRef.current.set(created, threadsRef.current.get(threadKeyRef.current) || [])
-      threadKeyRef.current = created
-    } else {
-      bindThread(created)
+    if (!force) {
+      if (conversationRef.current) return conversationRef.current
+      if (creatingRef.current) return creatingRef.current
     }
-    setConversationId(created)
-    return created
-  }, [bindThread, conversationId])
+    const create = (async () => {
+      const { data } = await axios.post(`${API_BASE_URL}/api/conversations`, {}, { timeout: 30000 })
+      const created = data.chat_id
+      if (force) {
+        // The chat that was open is not in the store any more. What is on screen
+        // moves to the new id intact: the reader keeps their thread.
+        threadsRef.current.set(created, threadsRef.current.get(threadKeyRef.current) || [])
+        threadKeyRef.current = created
+      } else {
+        bindThread(created)
+      }
+      conversationRef.current = created
+      setConversationId(created)
+      return created
+    })()
+    if (!force) creatingRef.current = create
+    try {
+      return await create
+    } finally {
+      if (creatingRef.current === create) creatingRef.current = null
+    }
+  }, [bindThread])
 
   const pinConversation = useCallback(async (chatId, pinned) => {
     try {
@@ -629,7 +654,8 @@ export default function ChatHome() {
     try {
       await axios.delete(`${API_BASE_URL}/api/conversations/${chatId}`, { timeout: 20000 })
       threadsRef.current.delete(chatId)
-      if (conversationId === chatId) {
+      if ((conversationRef.current || conversationId) === chatId) {
+        conversationRef.current = null
         setConversationId(null)
         setMatter(null)
         showThread('draft', [])
@@ -642,6 +668,8 @@ export default function ChatHome() {
 
   const reset = useCallback(() => {
     setMatter(null)
+    conversationRef.current = null
+    creatingRef.current = null
     setConversationId(null)
     // New analysis means an empty thread. The 'draft' entry is a cache like any
     // other, and it held the turns of the chat that was just bound to a real id:
@@ -685,8 +713,9 @@ export default function ChatHome() {
       // that chat: the sentence before it stays where it was, and the thread is
       // not swapped for the document's own (usually empty) one. Only a fresh
       // visit loads what was stored.
-      if (!options.keepThread) showThread(conversationId || docId, turns)
-      else if (!threadsRef.current.has(threadKeyRef.current)) showThread(conversationId || docId)
+      const current = conversationRef.current || conversationId
+      if (!options.keepThread) showThread(current || docId, turns)
+      else if (!threadsRef.current.has(threadKeyRef.current)) showThread(current || docId)
       setPage(1)
     } catch (error) {
       say('assistant', `I could not open that document: ${error?.response?.data?.detail || error.message}`)
@@ -707,8 +736,9 @@ export default function ChatHome() {
       setMatter({ kind: 'video', id: videoId, video: found })
       // Same rule as a document: the recording joins the chat it was dropped
       // into, it does not replace it.
-      if (!options.keepThread) showThread(conversationId || videoId, [])
-      else if (!threadsRef.current.has(threadKeyRef.current)) showThread(conversationId || videoId)
+      const current = conversationRef.current || conversationId
+      if (!options.keepThread) showThread(current || videoId, [])
+      else if (!threadsRef.current.has(threadKeyRef.current)) showThread(current || videoId)
       setPage(1)
     } catch (error) {
       say('assistant', `I could not open that recording: ${error?.response?.data?.detail || error.message}`)
@@ -771,7 +801,7 @@ export default function ChatHome() {
       }
 
       say('user', `${file.name} · ${prettyBytes(file.size)}`)
-      let chatId = conversationId
+      let chatId = conversationRef.current || conversationId
       try {
         chatId = await ensureConversation()
       } catch (error) {
@@ -911,7 +941,7 @@ export default function ChatHome() {
     /* One conversation from the first word. If a file joins the chat later, it
        joins this one: a "hi" typed a minute earlier must not end up in a
        different chat from the PDF it was about. */
-    let chatId = conversationId
+    let chatId = conversationRef.current || conversationId
     if (!chatId) {
       try {
         chatId = await ensureConversation()
@@ -1008,6 +1038,7 @@ export default function ChatHome() {
         }
         if (data.chat_id && data.chat_id !== chatId) {
           bindThread(data.chat_id)
+          conversationRef.current = data.chat_id
           setConversationId(data.chat_id)
         }
         push(data.answer || '')
