@@ -1,0 +1,175 @@
+/* The legal pages: one narrow terminal column, the way 0digital.xyz/privacy.html
+   is set. Body copy in the mono face, headings in the same face at weight, and a
+   single accent that only shows up on hover.
+
+   Only the nine colours the site may paint are used; the line and the dim text
+   are alpha over the page rather than new hues. */
+
+.legal {
+  min-height: 100vh;
+  background: #0b0b12;
+  color: #f3f4f8;
+  font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, Menlo, Consolas, monospace;
+  font-size: 15.5px;
+  line-height: 1.65;
+  -webkit-font-smoothing: antialiased;
+}
+
+.legal ::selection {
+  background: rgba(168, 162, 255, 0.28);
+  color: #f3f4f8;
+}
+
+.legal-wrap {
+  max-width: 760px;
+  margin: 0 auto;
+  padding: 90px 28px 120px;
+}
+
+.legal-back {
+  display: inline-block;
+  margin-bottom: 40px;
+  color: #a7acba;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(42, 44, 59, 0.9);
+  padding-bottom: 2px;
+  transition: color 0.2s ease, border-color 0.2s ease;
+}
+
+.legal-back:hover,
+.legal-back:focus-visible {
+  color: #f3f4f8;
+  border-color: #a8a2ff;
+  outline: none;
+}
+
+/* --- the document --------------------------------------------------------- */
+
+.legal-doc h1 {
+  font-size: clamp(1.8rem, 5vw, 2.6rem);
+  font-weight: 700;
+  line-height: 1.15;
+  letter-spacing: -0.03em;
+  color: #f3f4f8;
+  margin: 0 0 10px;
+}
+
+/* The line directly under the title is the date, not a paragraph of the policy. */
+.legal-doc h1 + p {
+  margin: 0 0 48px;
+  font-size: 13px;
+  color: #a7acba;
+}
+
+.legal-doc h2 {
+  font-size: 1.15rem;
+  font-weight: 700;
+  letter-spacing: -0.01em;
+  color: #f3f4f8;
+  margin: 40px 0 14px;
+}
+
+.legal-doc h3 {
+  font-size: 1rem;
+  font-weight: 700;
+  color: #f3f4f8;
+  margin: 28px 0 10px;
+}
+
+.legal-doc p,
+.legal-doc li {
+  margin: 0 0 14px;
+  font-size: 0.98rem;
+  color: #a7acba;
+}
+
+.legal-doc strong {
+  color: #f3f4f8;
+  font-weight: 700;
+}
+
+.legal-doc ul,
+.legal-doc ol {
+  margin: 0 0 18px;
+  padding-left: 22px;
+}
+
+.legal-doc li {
+  margin-bottom: 8px;
+}
+
+.legal-doc a {
+  color: #f3f4f8;
+  text-decoration: none;
+  border-bottom: 1px solid rgba(42, 44, 59, 0.9);
+  transition: border-color 0.2s ease, color 0.2s ease;
+}
+
+.legal-doc a:hover,
+.legal-doc a:focus-visible {
+  color: #d8d6ff;
+  border-color: #a8a2ff;
+  outline: none;
+}
+
+.legal-doc code {
+  font-family: inherit;
+  font-size: 0.94em;
+  color: #d8d6ff;
+  background: rgba(27, 27, 43, 0.7);
+  border: 1px solid rgba(42, 44, 59, 0.9);
+  border-radius: 6px;
+  padding: 1px 6px;
+}
+
+.legal-doc blockquote {
+  margin: 0 0 18px;
+  padding: 12px 18px;
+  border-left: 2px solid #a8a2ff;
+  background: rgba(20, 20, 32, 0.6);
+  border-radius: 0 10px 10px 0;
+}
+
+.legal-doc blockquote p:last-child {
+  margin-bottom: 0;
+}
+
+.legal-doc hr {
+  border: 0;
+  border-top: 1px solid rgba(42, 44, 59, 0.9);
+  margin: 34px 0;
+}
+
+.legal-doc table {
+  width: 100%;
+  border-collapse: collapse;
+  margin: 0 0 20px;
+  font-size: 0.9rem;
+}
+
+.legal-doc th,
+.legal-doc td {
+  text-align: left;
+  padding: 10px 12px;
+  border-bottom: 1px solid rgba(42, 44, 59, 0.9);
+  color: #a7acba;
+}
+
+.legal-doc th {
+  color: #f3f4f8;
+  font-weight: 700;
+}
+
+@media (max-width: 640px) {
+  .legal-wrap {
+    padding: 56px 20px 80px;
+  }
+
+  .legal-back {
+    margin-bottom: 32px;
+  }
+
+  .legal-doc h1 + p {
+    margin-bottom: 34px;
+  }
+}
