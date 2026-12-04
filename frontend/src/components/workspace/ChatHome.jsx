@@ -984,8 +984,9 @@ export default function ChatHome() {
         const job = await waitForJob(data.job_id)
         const imported = job?.result?.video_id
         if (imported) {
+          let boundId = conversationRef.current || conversationId
           try {
-            const boundId = await ensureConversation()
+            boundId = await ensureConversation()
             await axios.patch(
               `${API_BASE_URL}/api/conversations/${boundId}`,
               { video_id: imported },
@@ -995,6 +996,12 @@ export default function ChatHome() {
             console.error('[Chat] could not bind the recording to this chat', attachError)
           }
           await openVideo(imported, { keepThread: true })
+          // The chat is named after what was imported, exactly as a dropped file
+          // names its own: the opening lines of the transcript, or the
+          // recording's own title when it barely speaks. A link that turned into
+          // a lecture used to leave the chat called "New conversation" forever,
+          // while the same lecture dragged in as a file was named properly.
+          await nameFromMaterial(boundId, { video_id: imported })
           await library.refresh()
           say('assistant', 'The recording is imported. Ask me anything about it.')
         } else {
