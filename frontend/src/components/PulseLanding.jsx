@@ -62,7 +62,14 @@ export default function PulseLanding() {
     const id = window.location.hash.replace('#', '')
     if (!id) return undefined
     const frame = window.requestAnimationFrame(() => {
-      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+      const target = document.getElementById(id)
+      if (!target) return
+      target.scrollIntoView({ block: 'start' })
+      // The header lights its pill from the scroll position, and this jump did
+      // not come from the wheel: tell it to measure again, or the pill lit on the
+      // page we came from stays lit.
+      window.dispatchEvent(new Event('scroll'))
+      document.getElementById('root')?.dispatchEvent(new Event('scroll'))
     })
     return () => window.cancelAnimationFrame(frame)
   }, [])
