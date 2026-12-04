@@ -213,6 +213,32 @@ segments. Ποιότητα: `number = 5` σε **μία** γραμμή (ο Docume
 αγγλικά**· ελληνικό βίντεο (python1) με αγγλική ερώτηση **ελληνικά**, με ελληνική
 **ελληνικά**.
 
+Η σελίδα Contact
+----------------
+`https://chronomark.0digital.xyz/contact` — `frontend/src/components/ContactPage.jsx` +
+`frontend/src/styles/contact.css`, route στο `App.jsx`, και το `Contact` του footer
+δείχνει πλέον `/contact` (ήταν `href='#'`).
+
+- Ίδιο κέλυφος με τα νομικά (`CHRONOMARK` wordmark, επιστροφή), 32px panels, hairline
+  `rgba(168,162,255,0.16)` — οι **εννέα** μόνες επιτρεπτές αποχρώσεις.
+- Φόρμα: όνομα, email, φορέας, θέμα (select), μήνυμα (1200 χαρ.), consent. Validation
+  on blur, `aria-invalid`/`aria-describedby`, `aria-live` στην επιβεβαίωση, focus ring
+  `--accent-lite`. Επιτυχία = αντικατάσταση της κάρτας επί τόπου (όχι modal), κρατά το
+  κείμενο όταν αποτύχει το δίκτυο.
+- Backend: `POST /api/contact/` (και `/api/contact`). Είναι **δημόσιο**, γι' αυτό:
+  honeypot `website`, παράθυρο **5 μηνυμάτων / 10 λεπτά** ανά IP
+  (`state/contact.json`), κατώφλι **2.5s** από το άνοιγμα ως την αποστολή, όρια σε κάθε
+  πεδίο. Τα 422 είναι για τον χρήστη, ο server τα ξαναελέγχει.
+- Τα μηνύματα γράφονται `backend/state/contact.jsonl` (volume, επιβιώνει rebuild):
+  `id, received_at, name, email, company, topic, message, ip_hash` (sha256 16 χαρ., **όχι**
+  IP), `user_agent`. Το σώμα του μηνύματος δεν πάει ποτέ στα logs, μόνο το id.
+- **Εκκρεμεί**: δεν υπάρχει ειδοποίηση email (δεν υπάρχει SMTP στο stack), και το
+  `hello@chronomark.0digital.xyz` είναι placeholder στο component — άλλαξέ το.
+
+Έλεγχοι (live): `GET /contact` 200· `422` σε κοντό μήνυμα / άκυρο email / χωρίς consent·
+honeypot και «πολύ γρήγορη» αποστολή απαντούν 200 αλλά **δεν** γράφονται· 5 αποδεκτά και
+το 6ο `429`· `state/contact.jsonl` είχε μόνο τα πραγματικά.
+
 Μετρήσεις (να τις ξαναχρησιμοποιήσεις)
 --------------------------------------
 - 6λεπτο Python μάθημα (9.4 MB): ανέβασμα+ingest **24s** (ίδιο με πριν, 20s· το ASR κυριαρχεί).
