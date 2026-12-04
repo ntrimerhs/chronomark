@@ -1475,6 +1475,10 @@ def ask_llama(
             "role": "system",
             "content": (
                 "You are an intelligent educational assistant. "
+                f"Write every word of the answer in {answer_language}, headings and "
+                "table cells included, even when the question is written in another "
+                "language: the language of the answer follows the material, not the "
+                "question. "
                 "\n\nHOW TO WRITE (this matters as much as the content):\n"
                 "- Write like a person explaining something, not like a report. "
                 "Plain, warm, direct sentences.\n"

@@ -112,6 +112,29 @@ def _detect_transcript_language(text: str) -> str:
     return "English"
 
 
+def _video_language(text: str) -> str:
+    """The language the recording is in, by counting the letters of each script.
+
+    Presence is not enough. A Greek lecture quotes English code, and an English
+    one shows a Greek name on a slide, so one stray letter would flip the answer
+    every time. The script that carries most of the letters is the language the
+    video speaks, and that is the language its answer is written in: a reader who
+    asked in Greek about an English lecture wants the lecture's own terms, not a
+    translation of them.
+    """
+    greek = 0
+    latin = 0
+    for char in str(text or ""):
+        if "\u0370" <= char <= "\u03ff" or "\u1f00" <= char <= "\u1fff":
+            greek += 1
+        elif char.isascii() and char.isalpha():
+            latin += 1
+    total = greek + latin
+    if not total:
+        return ""
+    return "Greek" if greek / total >= 0.30 else "English"
+
+
 def _is_summary_request(text: str) -> bool:
     lowered = text.lower()
     return any(
@@ -4683,13 +4706,14 @@ def _ask_impl(req: Question):
             # sees the whole video, not just segments close to the word
             # "summary" in embedding space.
             all_segments = scroll_all_text(video_id=current_video_id)
+            video_points = all_segments
             transcript_text = " ".join(
                 (p.payload.get("text") or "").strip()
                 for p in all_segments
                 if (p.payload.get("text") or "").strip()
             )
             if transcript_text:
-                answer_language = _detect_transcript_language(transcript_text)
+                answer_language = _video_language(transcript_text) or answer_language
 
             # A summary that skips an example is the one thing a reader will
             # notice, so the examples are never sampled away: every segment that
@@ -4794,6 +4818,11 @@ def _ask_impl(req: Question):
             except Exception as hybrid_error:
                 print(f"[Retrieval] hybrid rerank failed: {hybrid_error}")
 
+            # Every segment of the recording, for the one thing that has to be
+            # judged from the whole of it rather than from the retrieved window:
+            # the language it is spoken in.
+            video_points = all_points
+
             CONTEXT_MIN_SCORE = 0.15
             context_candidates = [
                 r for r in text_results if r.score >= CONTEXT_MIN_SCORE
@@ -4865,8 +4894,27 @@ def _ask_impl(req: Question):
         # this app holds, and stdout lands in `docker logs` with no retention.
         print(f"[Ask] context {len(context)} chars, video {current_video_id}")
 
-        if summary_mode and context:
-            answer_language = _detect_transcript_language(context)
+        # The answer speaks the language of the recording, not the language of
+        # the question. The slides, the code and the lecturer's terms are in one
+        # language, and a Greek question about an English lecture that comes back
+        # in Greek makes the reader translate every term twice.
+        #
+        # The speech is the evidence, not the screen, and the whole recording is
+        # the evidence, not the retrieved window: a Greek programming lecture
+        # carries slide after slide of English code, and an English question about
+        # it retrieves those slides and nothing else. When there is no speech to
+        # judge (a video whose sound was never read), the context decides; when
+        # there is nothing at all, the question still decides, because general
+        # knowledge is answered in the reader's own language.
+        speech_text = " ".join(
+            (getattr(point, "payload", {}) or {}).get("text") or ""
+            for point in (video_points or context_candidates)
+            if not _is_screen_payload(getattr(point, "payload", {}) or {})
+        )
+        video_language = _video_language(speech_text or context)
+        if video_language:
+            answer_language = video_language
+        print(f"[Ask] answering in {answer_language}")
 
         transcript_available = bool(context.strip())
 
