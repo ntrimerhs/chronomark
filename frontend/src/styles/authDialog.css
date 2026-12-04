@@ -8,8 +8,16 @@
   position: fixed;
   inset: 0;
   z-index: 120;
-  display: grid;
-  place-items: center;
+  /* A grid with `place-items: center` and a card taller than the window pushes
+     the top of the form above the viewport with no way to reach it: on a laptop
+     the create button and the password field were both unreachable. Flex with
+     `margin: auto` on the card centres it when it fits and scrolls when it does
+     not. */
+  display: flex;
+  align-items: flex-start;
+  justify-content: center;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 24px;
   background: rgba(11, 11, 18, 0.72);
   backdrop-filter: blur(10px) saturate(120%);
@@ -19,6 +27,8 @@
 
 .auth-card {
   position: relative;
+  margin: auto;
+  flex: 0 0 auto;
   width: min(420px, 100%);
   padding: 30px 28px 24px;
   border: 1px solid #2a2c3b;
