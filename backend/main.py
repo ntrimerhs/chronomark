@@ -1418,7 +1418,25 @@ def _section_for_moment(sections: list, seconds: float | None):
     return timed[0] if seconds <= timed[0]["seconds"] else None
 
 
-_MODEL_FENCE_RE = re.compile(r"```[^\n`]*\n(.*?)```", re.S)
+_MODEL_FENCE_RE = re.compile(r"```([^\n`]*)\n(.*?)```", re.S)
+
+# Fences that are not code samples. A diagram is the point of the answer, not a
+# retyped example: matching it against the record and dropping it because the
+# OCR never read a DOT file would delete the picture the reader was promised.
+_NON_CODE_FENCES = {
+    "dot",
+    "graphviz",
+    "diagram",
+    "svg",
+    "xml",
+    "html",
+    "mermaid",
+    "latex",
+    "tex",
+    "math",
+    "json",
+    "text",
+}
 
 
 def _match_row_for_block(block_code: str, rows: list, used: set):
@@ -1476,7 +1494,12 @@ def _merge_adjacent_blocks(text: str) -> str:
     """
     def join(match):
         first_language, first_code, second_language, second_code = match.groups()
-        language = first_language or second_language
+        languages = {first_language.strip().lower(), second_language.strip().lower()}
+        # Only the same kind of block is one snippet. A DOT graph that happens to
+        # sit next to a Python example is not the second half of it.
+        if len(languages) != 1 or languages & _NON_CODE_FENCES:
+            return match.group(0)
+        language = first_language
         lines = []
         for line in (
             first_code.rstrip("\n").splitlines() + second_code.rstrip("\n").splitlines()
@@ -1527,7 +1550,10 @@ def _insert_examples(
 
     def _model_block(match):
         nonlocal placed
-        code = match.group(1)
+        language = (match.group(1) or "").strip().lower().split(" ")[0]
+        code = match.group(2)
+        if language in _NON_CODE_FENCES:
+            return match.group(0)
         index = _match_row_for_block(code, rows, used)
         if index is not None:
             used.add(index)
