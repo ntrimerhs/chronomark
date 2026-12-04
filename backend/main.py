@@ -4652,6 +4652,65 @@ def _process_r2_video_job(job_id, file_key, display_name, video_id, start_time, 
             pass
 
 
+@app.post("/ask/stream")
+async def ask_stream(req: Question, request: Request):
+    """The same answer as /ask, delivered as it is written.
+
+    Retrieval and the model call block, so they run in a thread and hand their
+    tokens to the event loop through a queue: the response starts in
+    milliseconds and a second reader is not queued behind the first. The final
+    frame carries the answer as it was stored -- the examples placed in it and
+    the citations checked -- because that is what the conversation will show
+    when it is opened again.
+    """
+    user_id = _current_user(request)
+    if not req.video_id or not video_registry.is_owner(req.video_id, user_id):
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def emit(kind, payload):
+        loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+
+    def work():
+        try:
+            payload = _ask_impl(req, emit)
+            if req.conversation_id and (payload or {}).get("answer"):
+                try:
+                    conversations.append_turn(
+                        req.conversation_id,
+                        user_id,
+                        req.question,
+                        payload["answer"],
+                    )
+                except Exception as chat_error:
+                    print(f"[Chats] could not store the video turn: {chat_error}")
+            emit("final", payload or {})
+        except HTTPException as error:
+            emit("error", {"message": str(error.detail)})
+        except Exception as error:  # noqa: BLE001 - the client gets the reason
+            print(f"[Ask] stream failed: {error}")
+            emit("error", {"message": str(error)})
+        finally:
+            emit("end", {})
+
+    threading.Thread(target=work, name="ask-stream", daemon=True).start()
+
+    async def frames():
+        while True:
+            kind, payload = await queue.get()
+            if kind == "end":
+                break
+            yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/ask")
 async def ask(req: Question, request: Request):
     # A video is only ever answered for the account that analysed it.
@@ -4676,7 +4735,7 @@ async def ask(req: Question, request: Request):
     return payload
 
 
-def _ask_impl(req: Question):
+def _ask_impl(req: Question, emit=None):
     try:
         question = req.question
         requested_video_id = req.video_id
@@ -4977,6 +5036,9 @@ def _ask_impl(req: Question):
                 summary_mode=summary_mode,
                 transcript_available=transcript_available,
                 examples=summary_examples,
+                # Streaming: the reader watches the answer arrive instead of a
+                # line that says "Thinking..." for the length of the whole reply.
+                on_delta=(lambda delta: emit("delta", {"text": delta})) if emit else None,
             )
         except Exception as e:
             print(f"LLM error: {e}")
