@@ -231,7 +231,7 @@ export default function PulseLanding() {
             <div className="lv-foot-col">
               <h4>Company</h4>
               <a href="/#technology">About</a>
-              <a href="/#platform">Contact</a>
+              <a href="/contact">Contact</a>
             </div>
             <div className="lv-foot-col">
               <h4>Legal</h4>
