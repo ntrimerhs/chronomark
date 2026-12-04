@@ -42,17 +42,25 @@
      landing spread its colour to the far edges, which on a page this short left
      the middle empty and the comers lit. */
   position: fixed;
-  top: 0;
-  bottom: 0;
-  /* Centred on the card, not on the column: the form is what the reader is
-     looking at, and the colour belongs behind it. The offset is the centre of
-     the left grid track (1.45fr of the 1120px column). */
-  left: 38%;
-  width: min(820px, 96vw);
-  transform: translateX(-50%);
+  inset: 0;
   z-index: 0;
   overflow: hidden;
   pointer-events: none;
+  /* The colour starts at the middle of the page, around the form and the panel,
+     and dissolves before it reaches the frame: a centre, not a band with an
+     edge. */
+  -webkit-mask-image: radial-gradient(
+    ellipse 58% 76% at 50% 46%,
+    #000 0%,
+    rgba(0, 0, 0, 0.62) 54%,
+    transparent 82%
+  );
+  mask-image: radial-gradient(
+    ellipse 58% 76% at 50% 46%,
+    #000 0%,
+    rgba(0, 0, 0, 0.62) 54%,
+    transparent 82%
+  );
 }
 
 .cm-flare {
@@ -149,7 +157,12 @@
 .cm-veil {
   position: absolute;
   inset: 0;
-  background: rgba(13, 13, 25, 0.4);
+  background: radial-gradient(
+    ellipse 66% 74% at 50% 46%,
+    rgba(13, 13, 25, 0.12) 0%,
+    rgba(13, 13, 25, 0.5) 58%,
+    rgba(11, 11, 18, 0.94) 100%
+  );
   -webkit-backdrop-filter: blur(2px);
   backdrop-filter: blur(2px);
 }
@@ -776,11 +789,6 @@
 /* --- responsive ----------------------------------------------------------- */
 
 @media (max-width: 960px) {
-  .cm-orbits {
-    left: 50%;
-    width: 100vw;
-  }
-
   .cm-contact-grid {
     grid-template-columns: 1fr;
   }
