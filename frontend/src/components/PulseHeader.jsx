@@ -1,4 +1,4 @@
-﻿import { useEffect, useState } from 'react'
+import { useEffect, useState } from 'react'
 import CommandPalette from './CommandPalette'
 import AuthDialog from './AuthDialog'
 import useAuth from '../hooks/useAuth'
@@ -67,9 +67,12 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
 
   const goTo = (event, id) => {
     const target = document.getElementById(id)
-    // A section only exists on the landing page; from a workspace the pill has
+    // A section only exists on the landing page; from another page the pill has
     // to travel there first.
-    if (!target) return
+    if (!target) {
+      window.location.assign(`/#${id}`)
+      return
+    }
 
     event.preventDefault()
     setCurrent(id)

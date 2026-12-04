@@ -1,16 +1,16 @@
-﻿import { useEffect, useRef, useState } from 'react'
+import { useEffect, useRef, useState } from 'react'
 import { Link } from 'react-router-dom'
 import axios from 'axios'
 import { ArrowRight, Check, Mail } from 'lucide-react'
 import { API_BASE_URL } from '../config'
+import PulseHeader from './PulseHeader.jsx'
 import '../styles/contact.css'
 
 /* Where a visitor writes to us.
 
-   One job: get the message through, and tell the reader what happens next. The
-   page is deliberately the same shell as the legal pages (wordmark, a way back,
-   the site's own dark surface) so a link from the footer does not land on
-   something that looks like a different product.
+   One job: get the message through, and tell the reader what happens next. It
+   wears the landing page's own header, because a visitor arrives here from that
+   page's footer and a page with a different bar looks like a different site.
 
    The form keeps what was typed when the network fails, validates on blur rather
    than on every keystroke, and replaces itself in place with the confirmation:
@@ -135,28 +135,14 @@ export default function ContactPage() {
 
   return (
     <div className="cm-contact">
-      <header className="cm-contact-head">
-        <Link to="/" className="cm-contact-brand">
-          CHRONOMARK
-        </Link>
-        <Link to="/workspaces" className="cm-contact-back">
-          Open the app
-        </Link>
-      </header>
-
+      <PulseHeader inline />
       <main className="cm-contact-main">
         <section className="cm-contact-hero">
-          <p className="cm-contact-eyebrow">Contact</p>
           <h1>Talk to the people who build ChronoMark.</h1>
           <p className="cm-contact-lead">
             Questions about a course, a lecture series or a team plan? Tell us what you are
             working with and we will answer within one working day.
           </p>
-          <ul className="cm-contact-trust">
-            <li>Replies within one working day</li>
-            <li>No sales sequences</li>
-            <li>Privacy first</li>
-          </ul>
         </section>
 
         <section className="cm-contact-grid">
