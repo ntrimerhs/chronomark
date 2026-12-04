@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import PulseHeader from './PulseHeader'
 import LandingFooter from './LandingFooter'
+import UploadComposer from './UploadComposer'
 import '../styles/landing-pulse.css'
 
 /* The landing page, transcribed from the supplied markup.
@@ -31,23 +32,6 @@ const NAV = [
   ['Platform', 'platform', true],
   ['Technology', 'technology', false],
   ['Pricing', 'pricing', false],
-]
-
-const CARDS = [
-  {
-    id: 'video',
-    href: '/workspaces',
-    icon: 'smart_display',
-    title: 'Video Analysis',
-    subtitle: 'Audio phonemes & frames',
-  },
-  {
-    id: 'document',
-    href: '/workspaces',
-    icon: 'description',
-    title: 'Document Analysis',
-    subtitle: 'PDFs, slides & equations',
-  },
 ]
 
 export default function PulseLanding() {
@@ -151,27 +135,7 @@ export default function PulseLanding() {
               pinpoint temporal precision.
             </p>
 
-            <div className="lv-cards">
-              {CARDS.map((card) => (
-                <div key={card.id} className="lv-card-holder">
-                  <a className="lv-card" href={card.href}>
-                    <div className="lv-card-left">
-                      <div className="lv-card-icon">
-                        <span className="material-symbols-outlined">{card.icon}</span>
-                      </div>
-                      <div className="lv-card-text">
-                        <span className="lv-card-title">{card.title}</span>
-                        <span className="lv-card-sub">{card.subtitle}</span>
-                      </div>
-                    </div>
-                    <div className="lv-card-arrow">
-                      <span className="material-symbols-outlined">arrow_forward</span>
-                    </div>
-                  </a>
-
-                </div>
-              ))}
-            </div>
+            <UploadComposer />
 
             <div className="lv-chips" />
           </section>
