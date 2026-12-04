@@ -1,4 +1,4 @@
-@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap');
+﻿@import url('https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;500;600&family=Plus+Jakarta+Sans:wght@500;600;700&family=Space+Grotesk:wght@400;500;600&display=swap');
 @import url('https://fonts.googleapis.com/css2?family=Material+Symbols+Outlined:opsz,wght,FILL,GRAD@20..48,100..700,0..1,-50..200');
 
 /* The landing page, transcribed from the supplied markup.
@@ -41,7 +41,7 @@
   box-sizing: border-box;
 }
 
-/* ── orbs ── */
+/* β”€β”€ orbs β”€β”€ */
 
 .lv-orbits {
   position: fixed;
@@ -150,7 +150,7 @@
   backdrop-filter: blur(2px);
 }
 
-/* ── header ── */
+/* β”€β”€ header β”€β”€ */
 
 .lv-header {
   position: fixed;
@@ -386,7 +386,7 @@
   border-color: rgba(198, 191, 255, 0.4);
 }
 
-/* ── layout ── */
+/* β”€β”€ layout β”€β”€ */
 
 .lv-main {
   position: relative;
@@ -426,10 +426,10 @@
   min-height: calc(100vh - 170px);
   /* Optically lower than the geometric middle: the eye reads a centred block as
      sitting high when the space above it is a bar and the space below is empty. */
-  padding: 110px 20px 56px;
+  padding: 105px 20px 56px;
 }
 
-/* ── wordmark ── */
+/* β”€β”€ wordmark β”€β”€ */
 
 .lv-wordmark-wrap {
   margin-bottom: 32px;
@@ -453,7 +453,7 @@
     rgba(111, 99, 217, 0.25) 0 0 48px;
 }
 
-/* ── typewriter ── */
+/* β”€β”€ typewriter β”€β”€ */
 
 .lv-type-wrap {
   margin-bottom: 24px;
@@ -498,7 +498,7 @@
   animation: lv-caret 0.85s steps(2, start) infinite;
 }
 
-/* ── subhead ── */
+/* β”€β”€ subhead β”€β”€ */
 
 .lv-subhead {
   margin: 0 auto 64px;
@@ -511,7 +511,7 @@
   color: var(--lv-variant);
 }
 
-/* ── feature cards ── */
+/* β”€β”€ feature cards β”€β”€ */
 
 .lv-cards {
   display: flex;
@@ -657,7 +657,7 @@
   margin-bottom: 96px;
 }
 
-/* ── icons ── */
+/* β”€β”€ icons β”€β”€ */
 
 .lv .material-symbols-outlined {
   font-family: 'Material Symbols Outlined', sans-serif;
@@ -674,7 +674,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* ── motion ── */
+/* β”€β”€ motion β”€β”€ */
 
 @keyframes lv-orb-1 {
   0%,
@@ -801,7 +801,7 @@
   }
 }
 
-/* ── breakpoints ── */
+/* β”€β”€ breakpoints β”€β”€ */
 
 @media (min-width: 640px) {
   .lv-header {
@@ -879,7 +879,7 @@
   }
 }
 
-/* ── Sections below the hero ────────────────────────────────────────────────
+/* β”€β”€ Sections below the hero β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    Technology lists the stack that does the work; Pricing is an honest placeholder
    until there is a number to publish. Colours come from the project palette:
 
@@ -999,7 +999,7 @@
   }
 }
 
-/* ── Motion ──────────────────────────────────────────────────────────────────
+/* β”€β”€ Motion β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    Anchor links glide, and each block lifts into place as it enters the viewport.
    Declarative: no scroll listener, and none of it when the reader asks for less
    motion. */
@@ -1053,7 +1053,7 @@ html {
   scroll-margin-top: 104px;
 }
 
-/* ── centred sections ─────────────────────────────────────────────────────────
+/* β”€β”€ centred sections β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    The hero is centred; everything under it was not, so a page that reads as one
    column went quietly left-aligned from the Technology heading down. The block
    was already centred as a box -- only the text inside it was ragged, and the
