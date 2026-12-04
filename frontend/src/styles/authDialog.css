@@ -354,12 +354,23 @@
   display: flex;
   flex-direction: column;
   align-items: center;
-  justify-content: center;
+  /* Centred when it fits, scrollable when it does not. `justify-content: center`
+     on a longer card pushed the top half above the viewport, and `overflow:
+     hidden` made sure nobody could reach it: the create button sat off screen. */
+  justify-content: flex-start;
   gap: 18px;
   padding: 96px 24px 56px;
   background: #0b0b12;
   color: #f3f4f8;
-  overflow: hidden;
+  overflow: visible;
+}
+
+.auth-page-card {
+  margin-top: auto;
+}
+
+.auth-page-card + .auth-page-foot {
+  margin-bottom: auto;
 }
 
 .auth-page-plate {
