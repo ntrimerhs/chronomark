@@ -54,6 +54,19 @@ export default function PulseLanding() {
   const [typed, setTyped] = useState(0)
   const caretRef = useRef(null)
 
+  /* Arriving from another page with a section in the address (the header's
+     Pricing pill on /contact sends `/#pricing`). The browser resolves the hash
+     before this page has painted, so it lands at the top: the section only
+     exists after the first render. */
+  useEffect(() => {
+    const id = window.location.hash.replace('#', '')
+    if (!id) return undefined
+    const frame = window.requestAnimationFrame(() => {
+      document.getElementById(id)?.scrollIntoView({ block: 'start' })
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [])
+
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce) {
