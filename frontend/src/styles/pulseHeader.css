@@ -276,3 +276,12 @@
     grid-template-columns: auto minmax(0, 1fr);
   }
 }
+
+/* The filled action is sometimes a button (it opens the dialog in place) and
+   sometimes a link (it leaves for the workspaces). One look, two elements. */
+.ph-start-button {
+  border: 0;
+  font: inherit;
+  cursor: pointer;
+  appearance: none;
+}

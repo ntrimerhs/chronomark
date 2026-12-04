@@ -44,6 +44,14 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
   // Which page the bar is on, so the pill for that page can light up.
   const pathname = typeof window === 'undefined' ? '' : window.location.pathname
 
+  /* Arriving from /register or /login (both are redirects now): the landing can
+     be asked to open the dialog on the way in, so the address the visitor typed
+     still lands them where they meant to go. */
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('auth')
+    if (wanted === 'signup' || wanted === 'signin') setDialog(wanted)
+  }, [])
+
   /* The pills follow the page, not the click: the section whose heading last
      passed the reading line is the one lit. #root is the app's scroll container,
      so the listener goes there as well as on the window. */
@@ -157,10 +165,21 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
                 work, at the foot of the sidebar in the workspaces, not floating
                 over a landing page that is about the product. */}
 
-            <a className="ph-start" href={session ? '/workspaces' : '/register'}>
-              <span>{session ? 'Workspaces' : 'Get Started'}</span>
-              <span className="material-symbols-outlined">arrow_forward</span>
-            </a>
+            {session ? (
+              <a className="ph-start" href="/workspaces">
+                <span>Workspaces</span>
+                <span className="material-symbols-outlined">arrow_forward</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="ph-start ph-start-button"
+                onClick={() => setDialog('signup')}
+              >
+                <span>Get Started</span>
+                <span className="material-symbols-outlined">arrow_forward</span>
+              </button>
+            )}
           </div>
         </div>
       </header>
