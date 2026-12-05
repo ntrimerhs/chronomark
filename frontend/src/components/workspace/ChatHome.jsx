@@ -9,6 +9,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Paperclip,
+  Pause,
   Plus,
   Sparkles,
   Square,
@@ -22,6 +23,7 @@ import 'katex/dist/katex.min.css'
 import { API_BASE_URL } from '../../config'
 import { needsChunkedUpload, uploadVideoInParts } from '../../lib/chunkedUpload.js'
 import { needsDirectUpload, uploadVideoDirect } from '../../lib/directUpload.js'
+import { takePending } from '../../lib/pendingUpload.js'
 import AppSidebar from '../common/AppSidebar.jsx'
 import AccountDialog from '../common/AccountDialog.jsx'
 import DocxViewer from '../common/DocxViewer.jsx'
@@ -196,6 +198,7 @@ export default function ChatHome() {
   const startedRef = useRef(0)
   // The request that is in flight, so the stop button can end it.
   const abortRef = useRef(null)
+  const jobRejectRef = useRef(null)
   const typeRef = useRef(null)
   const pollRef = useRef(null)
   const threadRef = useRef(null)
@@ -769,6 +772,15 @@ export default function ChatHome() {
   const waitForJob = useCallback(
     (jobId) =>
       new Promise((resolve, reject) => {
+        // Kept so Pause can end the wait: the interval only settled on completed
+        // or failed, so a run the reader stopped went on saying "Thinking".
+        jobRejectRef.current = (reason) => {
+          if (pollRef.current) {
+            window.clearInterval(pollRef.current)
+            pollRef.current = null
+          }
+          reject(reason || new Error('cancelled'))
+        }
         pollRef.current = window.setInterval(async () => {
           try {
             const { data } = await axios.get(`${API_BASE_URL}/upload-status/${jobId}`, {
@@ -779,10 +791,12 @@ export default function ChatHome() {
             if (data.status === 'completed') {
               window.clearInterval(pollRef.current)
               pollRef.current = null
+              jobRejectRef.current = null
               resolve(data)
             } else if (data.status === 'failed') {
               window.clearInterval(pollRef.current)
               pollRef.current = null
+              jobRejectRef.current = null
               reject(new Error(data.error || 'Processing failed.'))
             }
           } catch (pollError) {
@@ -915,13 +929,37 @@ export default function ChatHome() {
     [busy, library, openDocument, openVideo, say, waitForJob],
   )
 
+  // A file picked on the landing page arrives here, and the analysis starts by
+  // itself: the visitor pressed attach, not attach and then submit again.
+  const tookPending = useRef(false)
+  useEffect(() => {
+    if (tookPending.current) return
+    tookPending.current = true
+    const pending = takePending()
+    if (pending.file) {
+      // The file is read first, then the sentence that came with it is asked:
+      // a question about a recording cannot be answered before it arrives.
+      takeFile(pending.file).then(() => {
+        if (pending.prompt) ask(pending.prompt)
+      })
+    } else if (pending.prompt) {
+      ask(pending.prompt)
+    }
+  }, [takeFile])
+
   /* Stop: the socket is aborted, the typewriter is told there is no more to
      come, and whatever has already arrived stays on screen. */
   const stop = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
+    // A job in the background (a YouTube import, an upload being read) is not
+    // reachable by the abort signal: it is a poll, and it has to be told.
+    jobRejectRef.current?.(new Error('cancelled'))
+    jobRejectRef.current = null
     typeRef.current?.stop?.()
     setBusy(false)
+    setProgress(0)
+    setStatus('')
   }, [])
 
   /* An abort is not an error: the reader asked for it. */
@@ -929,7 +967,8 @@ export default function ChatHome() {
     return (
       error?.code === 'ERR_CANCELED' ||
       error?.name === 'CanceledError' ||
-      error?.name === 'AbortError'
+      error?.name === 'AbortError' ||
+      error?.message === 'cancelled'
     )
   }
 
@@ -1585,14 +1624,17 @@ export default function ChatHome() {
                       last one is on screen, instead of turning into Send while
                       the answer is still moving. */}
                   {busy || typing ? (
+                    /* A run is in flight: the same button, holding the answer
+                       still. Two bars say "pause" the way a media player does,
+                       which is what a reader means when they reach for it. */
                     <button
                       type="button"
                       className="ch-send is-stop"
                       onClick={stop}
-                      title="Stop the answer"
-                      aria-label="Stop the answer"
+                      title="Pause the answer"
+                      aria-label="Pause the answer"
                     >
-                      <Square size={13} fill="currentColor" />
+                      <Pause size={15} fill="currentColor" />
                     </button>
                   ) : (
                     <button

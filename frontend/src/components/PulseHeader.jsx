@@ -41,8 +41,20 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
   const { session, enabled } = useAuth()
   const [dialog, setDialog] = useState(null)
   const [current, setCurrent] = useState('platform')
+  // The bar gets out of the way on the way down and comes back on the way up: a
+  // fixed bar over a long page otherwise sits on top of the words the reader is
+  // following. The inline bar (contact, legal pages) stays put, it is in flow.
+  const [hidden, setHidden] = useState(false)
   // Which page the bar is on, so the pill for that page can light up.
   const pathname = typeof window === 'undefined' ? '' : window.location.pathname
+
+  /* Arriving from /register or /login (both are redirects now): the landing can
+     be asked to open the dialog on the way in, so the address the visitor typed
+     still lands them where they meant to go. */
+  useEffect(() => {
+    const wanted = new URLSearchParams(window.location.search).get('auth')
+    if (wanted === 'signup' || wanted === 'signin') setDialog(wanted)
+  }, [])
 
   /* The pills follow the page, not the click: the section whose heading last
      passed the reading line is the one lit. #root is the app's scroll container,
@@ -68,14 +80,66 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     }
 
     read()
+    // Capture on the document: whichever element scrolls, the pills follow it.
+    document.addEventListener('scroll', read, { capture: true, passive: true })
     window.addEventListener('scroll', read, { passive: true })
     window.addEventListener('resize', read)
     root?.addEventListener('scroll', read, { passive: true })
 
     return () => {
+      document.removeEventListener('scroll', read, { capture: true })
       window.removeEventListener('scroll', read)
       window.removeEventListener('resize', read)
       root?.removeEventListener('scroll', read)
+    }
+  }, [inline])
+
+  useEffect(() => {
+    if (inline) return undefined
+
+    /* Whichever element actually scrolls. Reading one container was wrong twice:
+       the app's #root, the document, and the page wrapper have each been the
+       scroller at some point in this layout's life. */
+    const position = (target) => {
+      const candidates = [
+        window.scrollY || 0,
+        document.documentElement ? document.documentElement.scrollTop : 0,
+        document.body ? document.body.scrollTop : 0,
+      ]
+      const root = document.getElementById('root')
+      if (root) candidates.push(root.scrollTop)
+      const page = document.querySelector('.lv')
+      if (page) candidates.push(page.scrollTop)
+      if (target && target !== document && typeof target.scrollTop === 'number') {
+        candidates.push(target.scrollTop)
+      }
+      return Math.max(...candidates)
+    }
+
+    let last = position()
+    let frame = 0
+
+    const read = (target) => {
+      frame = 0
+      const now = position(target)
+      const delta = now - last
+      if (now < 80) setHidden(false)
+      else if (delta > 6) setHidden(true)
+      else if (delta < -6) setHidden(false)
+      last = now
+    }
+
+    const onScroll = (event) => {
+      const target = event.target
+      if (!frame) frame = window.requestAnimationFrame(() => read(target))
+    }
+
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
+    window.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      document.removeEventListener('scroll', onScroll, { capture: true })
+      window.removeEventListener('scroll', onScroll)
     }
   }, [inline])
 
@@ -98,7 +162,7 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
 
   return (
     <>
-      <header className={`ph${inline ? ' is-inline' : ''}`}>
+      <header className={`ph${inline ? ' is-inline' : ''}${hidden && !inline ? ' is-hidden' : ''}`}>
         <div className="ph-inner">
           <div className="ph-brand-wrap">
             <a
@@ -157,10 +221,21 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
                 work, at the foot of the sidebar in the workspaces, not floating
                 over a landing page that is about the product. */}
 
-            <a className="ph-start" href={session ? '/workspaces' : '/register'}>
-              <span>{session ? 'Workspaces' : 'Get Started'}</span>
-              <span className="material-symbols-outlined">arrow_forward</span>
-            </a>
+            {session ? (
+              <a className="ph-start" href="/workspaces">
+                <span>Workspaces</span>
+                <span className="material-symbols-outlined">arrow_forward</span>
+              </a>
+            ) : (
+              <button
+                type="button"
+                className="ph-start ph-start-button"
+                onClick={() => setDialog('signup')}
+              >
+                <span>Get Started</span>
+                <span className="material-symbols-outlined">arrow_forward</span>
+              </button>
+            )}
           </div>
         </div>
       </header>

@@ -33,7 +33,10 @@
   background: var(--lv-lowest);
   color: var(--lv-ink);
   font-family: 'Space Grotesk', system-ui, sans-serif;
-  overflow-x: hidden;
+  /* `clip`, not `hidden`: hidden on one axis forces the other to auto, which made
+     this element a scroll container of its own and left the page's own scroll
+     position at zero, so scroll-driven effects never fired. */
+  overflow-x: clip;
   isolation: isolate;
 }
 
@@ -41,7 +44,7 @@
   box-sizing: border-box;
 }
 
-/* ── orbs ── */
+/* β”€β”€ orbs β”€β”€ */
 
 .lv-orbits {
   position: fixed;
@@ -150,7 +153,7 @@
   backdrop-filter: blur(2px);
 }
 
-/* ── header ── */
+/* β”€β”€ header β”€β”€ */
 
 .lv-header {
   position: fixed;
@@ -386,7 +389,7 @@
   border-color: rgba(198, 191, 255, 0.4);
 }
 
-/* ── layout ── */
+/* β”€β”€ layout β”€β”€ */
 
 .lv-main {
   position: relative;
@@ -416,13 +419,20 @@
   display: flex;
   flex-direction: column;
   align-items: center;
+  justify-content: center;
   text-align: center;
   max-width: 896px;
   margin: 0 auto;
-  padding: 40px 20px;
+  /* The first screen belongs to the hero: wordmark, line, subhead and the box
+     sit in the middle of it instead of hugging the bar, and the next section
+     starts below the fold. */
+  min-height: calc(100vh - 170px);
+  /* Optically lower than the geometric middle: the eye reads a centred block as
+     sitting high when the space above it is a bar and the space below is empty. */
+  padding: 95px 20px 56px;
 }
 
-/* ── wordmark ── */
+/* β”€β”€ wordmark β”€β”€ */
 
 .lv-wordmark-wrap {
   margin-bottom: 32px;
@@ -446,7 +456,7 @@
     rgba(111, 99, 217, 0.25) 0 0 48px;
 }
 
-/* ── typewriter ── */
+/* β”€β”€ typewriter β”€β”€ */
 
 .lv-type-wrap {
   margin-bottom: 24px;
@@ -491,7 +501,7 @@
   animation: lv-caret 0.85s steps(2, start) infinite;
 }
 
-/* ── subhead ── */
+/* β”€β”€ subhead β”€β”€ */
 
 .lv-subhead {
   margin: 0 auto 64px;
@@ -504,7 +514,7 @@
   color: var(--lv-variant);
 }
 
-/* ── feature cards ── */
+/* β”€β”€ feature cards β”€β”€ */
 
 .lv-cards {
   display: flex;
@@ -650,7 +660,7 @@
   margin-bottom: 96px;
 }
 
-/* ── icons ── */
+/* β”€β”€ icons β”€β”€ */
 
 .lv .material-symbols-outlined {
   font-family: 'Material Symbols Outlined', sans-serif;
@@ -667,7 +677,7 @@
   -webkit-font-smoothing: antialiased;
 }
 
-/* ── motion ── */
+/* β”€β”€ motion β”€β”€ */
 
 @keyframes lv-orb-1 {
   0%,
@@ -794,7 +804,7 @@
   }
 }
 
-/* ── breakpoints ── */
+/* β”€β”€ breakpoints β”€β”€ */
 
 @media (min-width: 640px) {
   .lv-header {
@@ -872,7 +882,7 @@
   }
 }
 
-/* ── Sections below the hero ────────────────────────────────────────────────
+/* β”€β”€ Sections below the hero β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    Technology lists the stack that does the work; Pricing is an honest placeholder
    until there is a number to publish. Colours come from the project palette:
 
@@ -895,7 +905,8 @@
   position: relative;
   max-width: 900px;
   margin: 0 auto;
-  padding: 96px 24px 24px;
+  padding: 72px 24px 24px;
+  background: transparent;
 }
 
 .lv-section-title {
@@ -992,7 +1003,7 @@
   }
 }
 
-/* ── Motion ──────────────────────────────────────────────────────────────────
+/* β”€β”€ Motion β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    Anchor links glide, and each block lifts into place as it enters the viewport.
    Declarative: no scroll listener, and none of it when the reader asks for less
    motion. */
@@ -1046,7 +1057,7 @@ html {
   scroll-margin-top: 104px;
 }
 
-/* ── centred sections ─────────────────────────────────────────────────────────
+/* β”€β”€ centred sections β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€β”€
    The hero is centred; everything under it was not, so a page that reads as one
    column went quietly left-aligned from the Technology heading down. The block
    was already centred as a box -- only the text inside it was ragged, and the
@@ -1076,4 +1087,45 @@ html {
 
 .lv-pending {
   text-align: center;
+}
+
+/* Added by script, so a page without the observer shows everything. One fade,
+   once, as the section comes into view. */
+.lv-reveal {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity 700ms ease, transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.lv-reveal.is-visible {
+  opacity: 1;
+  transform: none;
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}
+
+/* The page is one colour from the top of the document to the bottom: a landing
+   page whose wrapper ended above the fold showed the body's own colour under it,
+   which read as a line across the page. */
+body:has(.lv),
+body:has(.lv) #root,
+.lv {
+  background: #0d0d19;
+}
+
+/* Nothing on this page fades content in. A reveal that never fires leaves the
+   text at partial opacity, which reads as washed out, and the page is a reading
+   page: the words are the point. */
+.lv-reveal {
+  opacity: 1;
+  transform: none;
+  transition: none;
 }

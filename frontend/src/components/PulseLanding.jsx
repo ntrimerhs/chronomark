@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from 'react'
 import PulseHeader from './PulseHeader'
 import LandingFooter from './LandingFooter'
+import UploadComposer from './UploadComposer'
 import '../styles/landing-pulse.css'
 
 /* The landing page, transcribed from the supplied markup.
@@ -33,26 +34,29 @@ const NAV = [
   ['Pricing', 'pricing', false],
 ]
 
-const CARDS = [
-  {
-    id: 'video',
-    href: '/workspaces',
-    icon: 'smart_display',
-    title: 'Video Analysis',
-    subtitle: 'Audio phonemes & frames',
-  },
-  {
-    id: 'document',
-    href: '/workspaces',
-    icon: 'description',
-    title: 'Document Analysis',
-    subtitle: 'PDFs, slides & equations',
-  },
-]
-
 export default function PulseLanding() {
   const [typed, setTyped] = useState(0)
   const caretRef = useRef(null)
+
+  /* Arriving from another page with a section in the address (the header's
+     Pricing pill on /contact sends `/#pricing`). The browser resolves the hash
+     before this page has painted, so it lands at the top: the section only
+     exists after the first render. */
+  useEffect(() => {
+    const id = window.location.hash.replace('#', '')
+    if (!id) return undefined
+    const frame = window.requestAnimationFrame(() => {
+      const target = document.getElementById(id)
+      if (!target) return
+      target.scrollIntoView({ block: 'start' })
+      // The header lights its pill from the scroll position, and this jump did
+      // not come from the wheel: tell it to measure again, or the pill lit on the
+      // page we came from stays lit.
+      window.dispatchEvent(new Event('scroll'))
+      document.getElementById('root')?.dispatchEvent(new Event('scroll'))
+    })
+    return () => window.cancelAnimationFrame(frame)
+  }, [])
 
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
@@ -101,6 +105,7 @@ export default function PulseLanding() {
 
   return (
     <div className="lv">
+      {/* The colour sits under the whole page, never over a word of it. */}
       <div className="lv-orbits" aria-hidden="true">
         <div className="lv-flare" />
         {ORBS.map(([className, color]) => (
@@ -114,6 +119,7 @@ export default function PulseLanding() {
       <main className="lv-main">
         <div className="lv-shell">
           <section className="lv-hero" id="platform">
+
             <div className="lv-wordmark-wrap">
               <span className="lv-wordmark">CHRONOMARK</span>
             </div>
@@ -131,27 +137,7 @@ export default function PulseLanding() {
               pinpoint temporal precision.
             </p>
 
-            <div className="lv-cards">
-              {CARDS.map((card) => (
-                <div key={card.id} className="lv-card-holder">
-                  <a className="lv-card" href={card.href}>
-                    <div className="lv-card-left">
-                      <div className="lv-card-icon">
-                        <span className="material-symbols-outlined">{card.icon}</span>
-                      </div>
-                      <div className="lv-card-text">
-                        <span className="lv-card-title">{card.title}</span>
-                        <span className="lv-card-sub">{card.subtitle}</span>
-                      </div>
-                    </div>
-                    <div className="lv-card-arrow">
-                      <span className="material-symbols-outlined">arrow_forward</span>
-                    </div>
-                  </a>
-
-                </div>
-              ))}
-            </div>
+            <UploadComposer />
 
             <div className="lv-chips" />
           </section>

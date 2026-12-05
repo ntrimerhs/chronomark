@@ -2,7 +2,6 @@ import './App.css'
 import PulseLanding from './components/PulseLanding.jsx'
 import { BrowserRouter as Router, Routes, Route, Navigate } from "react-router-dom";
 import PulseHeader from './components/PulseHeader.jsx';
-import AuthPage from './components/AuthPage.jsx';
 import AuthCallback from './components/AuthCallback.jsx';
 import RequireAuth from './components/RequireAuth.jsx';
 import ResetPasswordPage from './components/ResetPasswordPage.jsx';
@@ -53,8 +52,11 @@ function App() {
         <Route path='/privacy' element={<PrivacyPage />}/>
         <Route path='/terms' element={<TermsPage />}/>
         <Route path='/contact' element={<ContactPage />}/>
-        <Route path='/register' element={<AuthPage mode='signup' />}/>
-        <Route path='/login' element={<AuthPage mode='signin' />}/>
+        {/* Register and sign in are the header dialog, not pages of their own.
+            An old link, or RequireAuth's bounce, lands on the landing with the
+            dialog already open. */}
+        <Route path='/register' element={<Navigate to='/?auth=signup' replace />}/>
+        <Route path='/login' element={<Navigate to='/?auth=signin' replace />}/>
         {/* The recovery link Supabase mails lands here. The page existed but was
             never routed, so "forgot my password" went to a blank screen and
             there was no way back into the account. */}

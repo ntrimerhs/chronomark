@@ -1,0 +1,173 @@
+/* The landing composer: one glass box that asks for a file and a sentence.
+
+   Palette only: #0B0B12 page, #141420 at 75%, #6F63D9 accent, #D8D6FF and
+   #F3F4F8 type, #A7ACBA muted. Hairlines are the ink colour at low alpha, the
+   way the rest of the site draws them. */
+
+.cm-composer-wrap {
+  width: 100%;
+  max-width: 768px;
+  margin: 0 auto 32px;
+}
+
+.cm-composer {
+  position: relative;
+  display: flex;
+  flex-direction: column;
+  justify-content: space-between;
+  min-height: 136px;
+  width: 100%;
+  padding: 18px;
+  border-radius: 20px;
+  background: rgba(20, 20, 32, 0.75);
+  border: 1px solid rgba(243, 244, 248, 0.1);
+  box-shadow: 0 8px 32px rgba(11, 11, 18, 0.45);
+  -webkit-backdrop-filter: blur(28px);
+  backdrop-filter: blur(28px);
+  transition: border-color 260ms ease, box-shadow 260ms ease;
+}
+
+.cm-composer:hover {
+  border-color: rgba(243, 244, 248, 0.2);
+}
+
+.cm-composer:focus-within {
+  border-color: rgba(111, 99, 217, 0.6);
+  box-shadow: 0 0 30px rgba(111, 99, 217, 0.25);
+}
+
+.cm-composer-input {
+  width: 100%;
+  resize: none;
+  border: 0;
+  background: transparent;
+  color: #f3f4f8;
+  font-family: inherit;
+  font-size: 15px;
+  line-height: 1.6;
+  outline: none;
+  min-height: 52px;
+}
+
+.cm-composer-input::placeholder {
+  color: rgba(167, 172, 186, 0.7);
+}
+
+.cm-composer-bar {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-top: 12px;
+}
+
+.cm-composer-left {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  min-width: 0;
+}
+
+.cm-composer-attach {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  padding: 6px 12px;
+  border-radius: 999px;
+  background: rgba(243, 244, 248, 0.05);
+  border: 1px solid rgba(243, 244, 248, 0.1);
+  color: #d8d6ff;
+  font-family: inherit;
+  font-size: 12px;
+  font-weight: 500;
+  cursor: pointer;
+  transition: background 160ms ease, border-color 160ms ease;
+  max-width: 260px;
+}
+
+.cm-composer-attach span:last-child {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.cm-composer-attach:hover,
+.cm-composer-attach:focus-visible {
+  background: rgba(243, 244, 248, 0.1);
+  border-color: rgba(168, 162, 255, 0.4);
+  outline: none;
+}
+
+.cm-composer-attach .material-symbols-outlined {
+  font-size: 16px;
+  line-height: 1;
+}
+
+.cm-composer-file {
+  position: absolute;
+  width: 1px;
+  height: 1px;
+  margin: -1px;
+  padding: 0;
+  overflow: hidden;
+  clip: rect(0 0 0 0);
+  white-space: nowrap;
+  border: 0;
+}
+
+.cm-composer-types {
+  font-family: 'JetBrains Mono', 'SF Mono', ui-monospace, monospace;
+  font-size: 11px;
+  letter-spacing: 0.08em;
+  text-transform: uppercase;
+  color: rgba(167, 172, 186, 0.6);
+  white-space: nowrap;
+}
+
+.cm-composer-submit {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  width: 36px;
+  height: 36px;
+  flex: none;
+  border: 0;
+  border-radius: 50%;
+  background: #6f63d9;
+  color: #f3f4f8;
+  box-shadow: 0 0 16px rgba(111, 99, 217, 0.5);
+  cursor: pointer;
+  transition: background 180ms ease, transform 180ms ease, box-shadow 180ms ease;
+}
+
+.cm-composer-submit .material-symbols-outlined {
+  font-size: 18px;
+  line-height: 1;
+}
+
+.cm-composer-submit:hover {
+  background: #a8a2ff;
+  color: #0b0b12;
+  transform: scale(1.05);
+  box-shadow: 0 0 20px rgba(168, 162, 255, 0.45);
+}
+
+.cm-composer-submit:active {
+  transform: scale(0.95);
+}
+
+.cm-composer-submit:focus-visible {
+  outline: 2px solid #d8d6ff;
+  outline-offset: 3px;
+}
+
+@media (max-width: 560px) {
+  .cm-composer {
+    padding: 14px;
+    min-height: 128px;
+  }
+
+  .cm-composer-types {
+    display: none;
+  }
+}
