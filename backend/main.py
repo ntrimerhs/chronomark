@@ -193,6 +193,13 @@ def _is_chapter_continue(text: str) -> bool:
 # They are answered from the whole document in ONE reply. The walk section by
 # section was tried and it worked, but a long handout became twenty presses of
 # "next"; the reader asked for one answer that keeps the depth, not for a pager.
+# How much of a recording a summary is allowed to put in front of the model.
+# The answer is bounded by this, not by how long the lecture happened to be: a
+# reader waiting for a summary is waiting for the first token, and that is the
+# prefill of everything above.
+_SUMMARY_CONTEXT_CHARS = int(os.getenv("SUMMARY_CONTEXT_CHARS", "18000") or "18000")
+
+
 _COVERAGE_PHRASES = (
     "summarize",
     "summarise",
@@ -4933,7 +4940,11 @@ def _ask_impl(req: Question, emit=None):
             if not text:
                 return ""
             if _is_screen_text(text):
-                return text
+                # A slide can carry a thousand characters of bullets and code,
+                # and a summary sends forty of them: the walk does not need the
+                # whole slide to say what it was about, and every extra kilobyte
+                # is prefill before the reader sees a single word.
+                return text if not summary_mode else text[:700]
             return (
                 f"[{_format_ts(result.payload.get('start'))}-"
                 f"{_format_ts(result.payload.get('end'))}] {text}"
@@ -4949,6 +4960,20 @@ def _ask_impl(req: Question, emit=None):
         context = "\n".join(
             line for line in (_context_line(r) for r in context_order) if line
         )
+        if summary_mode and len(context) > _SUMMARY_CONTEXT_CHARS:
+            # A hundred and twenty segments at once is twenty thousand tokens of
+            # prefill before the first word of the answer. The walk keeps every
+            # part of the recording by taking every nth line instead of the first
+            # part of it, and the examples travel separately in summary_examples,
+            # so nothing the reader asked for is lost.
+            lines = context.splitlines()
+            room = max(1, int(len(lines) * _SUMMARY_CONTEXT_CHARS / max(1, len(context))))
+            step = max(1, len(lines) // room)
+            context = "\n".join(lines[::step])
+            print(
+                f"[Ask] summary context thinned to {len(context)} chars, "
+                f"every {step}th line"
+            )
         # Lengths, never content: the transcript is the most sensitive thing
         # this app holds, and stdout lands in `docker logs` with no retention.
         print(f"[Ask] context {len(context)} chars, video {current_video_id}")
@@ -4976,6 +5001,16 @@ def _ask_impl(req: Question, emit=None):
         print(f"[Ask] answering in {answer_language}")
 
         transcript_available = bool(context.strip())
+
+        # The clock the reader feels: when the question was accepted, and when the
+        # first character of the answer came back.
+        stream_clock = {"started": time.perf_counter(), "first": None}
+
+        def _emit_delta(delta):
+            if stream_clock["first"] is None:
+                stream_clock["first"] = time.perf_counter() - stream_clock["started"]
+            if emit:
+                emit("delta", {"text": delta})
 
         try:
             # Stills of the moments the answer is about to point at, so the model
@@ -5038,11 +5073,19 @@ def _ask_impl(req: Question, emit=None):
                 examples=summary_examples,
                 # Streaming: the reader watches the answer arrive instead of a
                 # line that says "Thinking..." for the length of the whole reply.
-                on_delta=(lambda delta: emit("delta", {"text": delta})) if emit else None,
+                on_delta=_emit_delta if emit else None,
             )
         except Exception as e:
             print(f"LLM error: {e}")
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
+
+        if stream_clock["first"] is not None:
+            # The number the reader actually feels: how long the page said
+            # "Thinking..." before the first character of the answer.
+            print(
+                f"[Ask] first delta {stream_clock['first']:.1f}s, "
+                f"answer {time.perf_counter() - stream_clock['started']:.1f}s"
+            )
 
         if summary_mode:
             # The walk is the model's; every code block in it comes from the
