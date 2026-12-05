@@ -4967,12 +4967,15 @@ def _ask_impl(req: Question, emit=None):
             # part of it, and the examples travel separately in summary_examples,
             # so nothing the reader asked for is lost.
             lines = context.splitlines()
-            room = max(1, int(len(lines) * _SUMMARY_CONTEXT_CHARS / max(1, len(context))))
-            step = max(1, len(lines) // room)
-            context = "\n".join(lines[::step])
+            step = 2
+            thinned = "\n".join(lines[::step])
+            while len(thinned) > _SUMMARY_CONTEXT_CHARS and step < len(lines):
+                step += 1
+                thinned = "\n".join(lines[::step])
+            context = thinned
             print(
                 f"[Ask] summary context thinned to {len(context)} chars, "
-                f"every {step}th line"
+                f"every {step}th line of {len(lines)}"
             )
         # Lengths, never content: the transcript is the most sensitive thing
         # this app holds, and stdout lands in `docker logs` with no retention.
