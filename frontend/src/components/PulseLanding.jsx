@@ -58,30 +58,6 @@ export default function PulseLanding() {
     return () => window.cancelAnimationFrame(frame)
   }, [])
 
-  /* The sections below the fold arrive as the reader reaches them: a quiet fade
-     and a short lift, once, never again. Skipped entirely under reduced motion,
-     and the sections stay visible if the observer never runs. */
-  useEffect(() => {
-    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined
-    const sections = Array.from(document.querySelectorAll('.lv-section'))
-    if (!sections.length || typeof IntersectionObserver === 'undefined') return undefined
-
-    sections.forEach((section) => section.classList.add('lv-reveal'))
-    const root = document.getElementById('root')
-    const observer = new IntersectionObserver(
-      (entries) => {
-        entries.forEach((entry) => {
-          if (!entry.isIntersecting) return
-          entry.target.classList.add('is-visible')
-          observer.unobserve(entry.target)
-        })
-      },
-      { root: root || null, threshold: 0.12, rootMargin: '0px 0px -8% 0px' },
-    )
-    sections.forEach((section) => observer.observe(section))
-    return () => observer.disconnect()
-  }, [])
-
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce) {
@@ -135,18 +111,6 @@ export default function PulseLanding() {
       <main className="lv-main">
         <div className="lv-shell">
           <section className="lv-hero" id="platform">
-            {/* The colour belongs to this section now. As a fixed layer it ran
-                under every section, and where the hero ended the light stopped at
-                an edge: a fade inside an element always ends at that element's
-                boundary. Contained here, the orbs fade out inside the hero and
-                nothing below can disagree with them. */}
-            <div className="lv-orbits" aria-hidden="true">
-              <div className="lv-flare" />
-              {ORBS.map(([className, color]) => (
-                <div key={className} className={`lv-orb ${className} is-${color}`} />
-              ))}
-              <div className="lv-veil" />
-            </div>
 
             <div className="lv-wordmark-wrap">
               <span className="lv-wordmark">CHRONOMARK</span>

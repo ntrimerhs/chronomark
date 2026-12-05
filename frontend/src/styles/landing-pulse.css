@@ -1088,7 +1088,6 @@ html {
 .lv-pending {
   text-align: center;
 }
-/* ── the sections below the fold ── */
 
 /* Added by script, so a page without the observer shows everything. One fade,
    once, as the section comes into view. */
@@ -1120,4 +1119,13 @@ body:has(.lv),
 body:has(.lv) #root,
 .lv {
   background: #0d0d19;
+}
+
+/* Nothing on this page fades content in. A reveal that never fires leaves the
+   text at partial opacity, which reads as washed out, and the page is a reading
+   page: the words are the point. */
+.lv-reveal {
+  opacity: 1;
+  transform: none;
+  transition: none;
 }
