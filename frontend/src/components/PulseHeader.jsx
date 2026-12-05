@@ -80,11 +80,14 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     }
 
     read()
+    // Capture on the document: whichever element scrolls, the pills follow it.
+    document.addEventListener('scroll', read, { capture: true, passive: true })
     window.addEventListener('scroll', read, { passive: true })
     window.addEventListener('resize', read)
     root?.addEventListener('scroll', read, { passive: true })
 
     return () => {
+      document.removeEventListener('scroll', read, { capture: true })
       window.removeEventListener('scroll', read)
       window.removeEventListener('resize', read)
       root?.removeEventListener('scroll', read)
@@ -93,46 +96,50 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
 
   useEffect(() => {
     if (inline) return undefined
-    const root = document.getElementById('root')
 
-    /* Whichever element actually scrolls. #root is the app's scroll container on
-       paper, but a page can be laid out so the document scrolls instead, and a
-       listener on the wrong one sees nothing at all. Reading all three and taking
-       the largest costs nothing and cannot be wrong. */
-    const position = () =>
-      Math.max(
-        root ? root.scrollTop : 0,
+    /* Whichever element actually scrolls. Reading one container was wrong twice:
+       the app's #root, the document, and the page wrapper have each been the
+       scroller at some point in this layout's life. */
+    const position = (target) => {
+      const candidates = [
         window.scrollY || 0,
-        document.scrollingElement ? document.scrollingElement.scrollTop : 0,
-      )
+        document.documentElement ? document.documentElement.scrollTop : 0,
+        document.body ? document.body.scrollTop : 0,
+      ]
+      const root = document.getElementById('root')
+      if (root) candidates.push(root.scrollTop)
+      const page = document.querySelector('.lv')
+      if (page) candidates.push(page.scrollTop)
+      if (target && target !== document && typeof target.scrollTop === 'number') {
+        candidates.push(target.scrollTop)
+      }
+      return Math.max(...candidates)
+    }
 
     let last = position()
     let frame = 0
 
-    const read = () => {
+    const read = (target) => {
       frame = 0
-      const now = position()
+      const now = position(target)
       const delta = now - last
-      // A few pixels of noise are not a direction; near the top it is always shown.
       if (now < 80) setHidden(false)
       else if (delta > 6) setHidden(true)
       else if (delta < -6) setHidden(false)
       last = now
     }
 
-    const onScroll = () => {
-      if (!frame) frame = window.requestAnimationFrame(read)
+    const onScroll = (event) => {
+      const target = event.target
+      if (!frame) frame = window.requestAnimationFrame(() => read(target))
     }
 
-    // Capture, so a scroll inside any container is caught, not only the window's.
     document.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('scroll', onScroll, { passive: true })
-    root?.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       if (frame) window.cancelAnimationFrame(frame)
       document.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('scroll', onScroll)
-      root?.removeEventListener('scroll', onScroll)
     }
   }, [inline])
 
