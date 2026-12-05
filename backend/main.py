@@ -193,6 +193,13 @@ def _is_chapter_continue(text: str) -> bool:
 # They are answered from the whole document in ONE reply. The walk section by
 # section was tried and it worked, but a long handout became twenty presses of
 # "next"; the reader asked for one answer that keeps the depth, not for a pager.
+# How much of a recording a summary is allowed to put in front of the model.
+# The answer is bounded by this, not by how long the lecture happened to be: a
+# reader waiting for a summary is waiting for the first token, and that is the
+# prefill of everything above.
+_SUMMARY_CONTEXT_CHARS = int(os.getenv("SUMMARY_CONTEXT_CHARS", "18000") or "18000")
+
+
 _COVERAGE_PHRASES = (
     "summarize",
     "summarise",
@@ -4652,6 +4659,65 @@ def _process_r2_video_job(job_id, file_key, display_name, video_id, start_time, 
             pass
 
 
+@app.post("/ask/stream")
+async def ask_stream(req: Question, request: Request):
+    """The same answer as /ask, delivered as it is written.
+
+    Retrieval and the model call block, so they run in a thread and hand their
+    tokens to the event loop through a queue: the response starts in
+    milliseconds and a second reader is not queued behind the first. The final
+    frame carries the answer as it was stored -- the examples placed in it and
+    the citations checked -- because that is what the conversation will show
+    when it is opened again.
+    """
+    user_id = _current_user(request)
+    if not req.video_id or not video_registry.is_owner(req.video_id, user_id):
+        raise HTTPException(status_code=404, detail="Video not found")
+
+    loop = asyncio.get_running_loop()
+    queue: asyncio.Queue = asyncio.Queue()
+
+    def emit(kind, payload):
+        loop.call_soon_threadsafe(queue.put_nowait, (kind, payload))
+
+    def work():
+        try:
+            payload = _ask_impl(req, emit)
+            if req.conversation_id and (payload or {}).get("answer"):
+                try:
+                    conversations.append_turn(
+                        req.conversation_id,
+                        user_id,
+                        req.question,
+                        payload["answer"],
+                    )
+                except Exception as chat_error:
+                    print(f"[Chats] could not store the video turn: {chat_error}")
+            emit("final", payload or {})
+        except HTTPException as error:
+            emit("error", {"message": str(error.detail)})
+        except Exception as error:  # noqa: BLE001 - the client gets the reason
+            print(f"[Ask] stream failed: {error}")
+            emit("error", {"message": str(error)})
+        finally:
+            emit("end", {})
+
+    threading.Thread(target=work, name="ask-stream", daemon=True).start()
+
+    async def frames():
+        while True:
+            kind, payload = await queue.get()
+            if kind == "end":
+                break
+            yield f"event: {kind}\ndata: {json.dumps(payload)}\n\n"
+
+    return StreamingResponse(
+        frames(),
+        media_type="text/event-stream",
+        headers={"Cache-Control": "no-store", "X-Accel-Buffering": "no"},
+    )
+
+
 @app.post("/ask")
 async def ask(req: Question, request: Request):
     # A video is only ever answered for the account that analysed it.
@@ -4676,7 +4742,7 @@ async def ask(req: Question, request: Request):
     return payload
 
 
-def _ask_impl(req: Question):
+def _ask_impl(req: Question, emit=None):
     try:
         question = req.question
         requested_video_id = req.video_id
@@ -4874,7 +4940,11 @@ def _ask_impl(req: Question):
             if not text:
                 return ""
             if _is_screen_text(text):
-                return text
+                # A slide can carry a thousand characters of bullets and code,
+                # and a summary sends forty of them: the walk does not need the
+                # whole slide to say what it was about, and every extra kilobyte
+                # is prefill before the reader sees a single word.
+                return text if not summary_mode else text[:700]
             return (
                 f"[{_format_ts(result.payload.get('start'))}-"
                 f"{_format_ts(result.payload.get('end'))}] {text}"
@@ -4890,6 +4960,23 @@ def _ask_impl(req: Question):
         context = "\n".join(
             line for line in (_context_line(r) for r in context_order) if line
         )
+        if summary_mode and len(context) > _SUMMARY_CONTEXT_CHARS:
+            # A hundred and twenty segments at once is twenty thousand tokens of
+            # prefill before the first word of the answer. The walk keeps every
+            # part of the recording by taking every nth line instead of the first
+            # part of it, and the examples travel separately in summary_examples,
+            # so nothing the reader asked for is lost.
+            lines = context.splitlines()
+            step = 2
+            thinned = "\n".join(lines[::step])
+            while len(thinned) > _SUMMARY_CONTEXT_CHARS and step < len(lines):
+                step += 1
+                thinned = "\n".join(lines[::step])
+            context = thinned
+            print(
+                f"[Ask] summary context thinned to {len(context)} chars, "
+                f"every {step}th line of {len(lines)}"
+            )
         # Lengths, never content: the transcript is the most sensitive thing
         # this app holds, and stdout lands in `docker logs` with no retention.
         print(f"[Ask] context {len(context)} chars, video {current_video_id}")
@@ -4917,6 +5004,16 @@ def _ask_impl(req: Question):
         print(f"[Ask] answering in {answer_language}")
 
         transcript_available = bool(context.strip())
+
+        # The clock the reader feels: when the question was accepted, and when the
+        # first character of the answer came back.
+        stream_clock = {"started": time.perf_counter(), "first": None}
+
+        def _emit_delta(delta):
+            if stream_clock["first"] is None:
+                stream_clock["first"] = time.perf_counter() - stream_clock["started"]
+            if emit:
+                emit("delta", {"text": delta})
 
         try:
             # Stills of the moments the answer is about to point at, so the model
@@ -4977,10 +5074,21 @@ def _ask_impl(req: Question):
                 summary_mode=summary_mode,
                 transcript_available=transcript_available,
                 examples=summary_examples,
+                # Streaming: the reader watches the answer arrive instead of a
+                # line that says "Thinking..." for the length of the whole reply.
+                on_delta=_emit_delta if emit else None,
             )
         except Exception as e:
             print(f"LLM error: {e}")
             raise HTTPException(status_code=502, detail=f"LLM provider error: {e}")
+
+        if stream_clock["first"] is not None:
+            # The number the reader actually feels: how long the page said
+            # "Thinking..." before the first character of the answer.
+            print(
+                f"[Ask] first delta {stream_clock['first']:.1f}s, "
+                f"answer {time.perf_counter() - stream_clock['started']:.1f}s"
+            )
 
         if summary_mode:
             # The walk is the model's; every code block in it comes from the

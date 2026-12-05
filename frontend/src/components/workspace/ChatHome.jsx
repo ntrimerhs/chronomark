@@ -422,6 +422,17 @@ export default function ChatHome() {
         state.pending = ''
         state.done = true
       },
+      /* The finished answer, whole. A video summary comes back streamed and then
+         arrives again with the record's code blocks placed inside it, so the last
+         frame is not the streamed text plus a tail: it replaces it. Setting it in
+         one go is honest -- the text was already on screen, this is the same
+         answer with the code where it belongs. */
+      replace(text) {
+        if (typeof text !== 'string') return
+        state.pending = ''
+        state.shown = text
+        patch({ text })
+      },
       finished,
     }
     return typeRef.current
@@ -814,7 +825,10 @@ export default function ChatHome() {
         return
       }
 
-      say('user', `${file.name} · ${prettyBytes(file.size)}`)
+      // No line about the file in the thread: the reader picked it, the pane
+      // already shows it, and its name in the transcript was noise that pushed
+      // the actual conversation down. What belongs in the thread is the file's
+      // content, not its filename.
       let chatId = conversationRef.current || conversationId
       try {
         chatId = await ensureConversation()
@@ -1120,12 +1134,19 @@ export default function ChatHome() {
           role: message.role,
           content: message.text,
         }))
-        const { data } = await axios.post(
-          `${API_BASE_URL}/ask`,
+        // A recording is streamed like a document: the answer is read as it is
+        // written, instead of a "Thinking..." line that lasts as long as the
+        // reply. The last frame carries the answer as it was stored, with the
+        // record's code placed inside it, and replaces what was streamed.
+        const finalPayload = await readStream(
+          '/ask/stream',
           { question: text, video_id: matter.id, history, conversation_id: chatId },
-          { timeout: 300000, signal: controller.signal },
+          push,
+          controller.signal,
         )
-        push(data.answer || '')
+        if (finalPayload?.answer) {
+          stream.replace(finalPayload.answer)
+        }
       }
     } catch (error) {
       if (wasStopped(error)) {

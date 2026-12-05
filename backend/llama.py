@@ -1344,6 +1344,7 @@ def ask_llama(
     transcript_available: bool = True,
     images: list[str] | None = None,
     examples: list | None = None,
+    on_delta=None,
 ):
     has_screen = screen_material_in(context)
     screen_instruction = ""
@@ -1708,10 +1709,17 @@ def ask_llama(
                 # markdown, and the continuation round would start the array
                 # again, so the examples appeared twice.
                 budget = _SUMMARY_OUTPUT_TOKENS
-            raw, truncated = complete_with_continuation(
-                messages_for("openai"),
-                budget,
-            )
+            if on_delta is not None:
+                # The reader watches the answer being written instead of a line
+                # that says "Thinking..." for the length of the whole reply.
+                raw, truncated = _stream_video_answer(
+                    messages_for("openai"), budget, on_delta
+                )
+            else:
+                raw, truncated = complete_with_continuation(
+                    messages_for("openai"),
+                    budget,
+                )
             if truncated:
                 print("[LLM] answer still unfinished after the continuation rounds")
             return raw.strip()
@@ -1731,6 +1739,53 @@ def ask_llama(
     )
 
     return completion.choices[0].message.content.strip()
+
+
+def _stream_video_answer(messages, budget, on_delta):
+    """Stream a video answer, and finish it even when the budget cuts it off.
+
+    Same shape as the document stream: the deltas go out as they arrive, and a
+    reply that stops on the token limit is continued and emitted as one more
+    delta, so the reader sees a whole answer instead of a sentence cut in half.
+    The difference is the tail: the examples are placed by main.py afterwards,
+    so nothing here rewrites the text.
+    """
+    parts = []
+    finish_reason = None
+    stream = _create(
+        model=_OPENAI_MODEL,
+        messages=messages,
+        max_tokens=budget,
+        temperature=_TEMPERATURE,
+        stream=True,
+    )
+    for chunk in stream:
+        choices = getattr(chunk, "choices", None)
+        choice = choices[0] if choices else None
+        if choice is None:
+            continue
+        delta = getattr(choice.delta, "content", None)
+        if delta:
+            parts.append(delta)
+            on_delta(delta)
+        if getattr(choice, "finish_reason", None):
+            finish_reason = choice.finish_reason
+
+    text = "".join(parts)
+    if finish_reason in (None, "length") and text.strip():
+        rest, truncated = complete_with_continuation(
+            messages
+            + [
+                {"role": "assistant", "content": text},
+                {"role": "user", "content": CONTINUE_PROMPT},
+            ],
+            budget,
+        )
+        if rest:
+            on_delta(rest)
+            text += rest
+        return text, truncated
+    return text, False
 
 
 def _stream_document_answer(messages, summary_mode, on_delta, coverage_mode=False):
