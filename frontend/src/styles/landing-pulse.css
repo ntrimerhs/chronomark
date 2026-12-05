@@ -47,7 +47,7 @@
 /* β”€β”€ orbs β”€β”€ */
 
 .lv-orbits {
-  position: absolute;
+  position: fixed;
   inset: 0;
   z-index: 0;
   overflow: hidden;
@@ -430,24 +430,6 @@
   /* Optically lower than the geometric middle: the eye reads a centred block as
      sitting high when the space above it is a bar and the space below is empty. */
   padding: 95px 20px 56px;
-  overflow: clip;
-}
-
-/* The fade sits over the orbs and under the words: the hero's own light dies out
-   before the section does, so the handover to Technology has no edge. */
-.lv-hero::after {
-  content: '';
-  position: absolute;
-  inset: auto 0 0 0;
-  height: 42%;
-  background: linear-gradient(180deg, rgba(13, 13, 25, 0) 0%, rgba(13, 13, 25, 0.72) 62%, #0d0d19 100%);
-  pointer-events: none;
-  z-index: 1;
-}
-
-.lv-hero > *:not(.lv-orbits) {
-  position: relative;
-  z-index: 2;
 }
 
 /* β”€β”€ wordmark β”€β”€ */
@@ -1129,4 +1111,13 @@ html {
     transform: none;
     transition: none;
   }
+}
+
+/* The page is one colour from the top of the document to the bottom: a landing
+   page whose wrapper ended above the fold showed the body's own colour under it,
+   which read as a line across the page. */
+body:has(.lv),
+body:has(.lv) #root,
+.lv {
+  background: #0d0d19;
 }
