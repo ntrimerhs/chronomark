@@ -1084,3 +1084,27 @@ html {
 .lv-pending {
   text-align: center;
 }
+/* ── the sections below the fold ── */
+
+/* Added by script, so a page without the observer shows everything. One fade,
+   once, as the section comes into view. */
+.lv-reveal {
+  opacity: 0;
+  transform: translateY(22px);
+  transition: opacity 700ms ease, transform 700ms cubic-bezier(0.22, 1, 0.36, 1);
+  will-change: opacity, transform;
+}
+
+.lv-reveal.is-visible {
+  opacity: 1;
+  transform: none;
+  will-change: auto;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  .lv-reveal {
+    opacity: 1;
+    transform: none;
+    transition: none;
+  }
+}

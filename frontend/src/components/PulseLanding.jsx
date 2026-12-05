@@ -58,6 +58,30 @@ export default function PulseLanding() {
     return () => window.cancelAnimationFrame(frame)
   }, [])
 
+  /* The sections below the fold arrive as the reader reaches them: a quiet fade
+     and a short lift, once, never again. Skipped entirely under reduced motion,
+     and the sections stay visible if the observer never runs. */
+  useEffect(() => {
+    if (window.matchMedia('(prefers-reduced-motion: reduce)').matches) return undefined
+    const sections = Array.from(document.querySelectorAll('.lv-section'))
+    if (!sections.length || typeof IntersectionObserver === 'undefined') return undefined
+
+    sections.forEach((section) => section.classList.add('lv-reveal'))
+    const root = document.getElementById('root')
+    const observer = new IntersectionObserver(
+      (entries) => {
+        entries.forEach((entry) => {
+          if (!entry.isIntersecting) return
+          entry.target.classList.add('is-visible')
+          observer.unobserve(entry.target)
+        })
+      },
+      { root: root || null, threshold: 0.12, rootMargin: '0px 0px -8% 0px' },
+    )
+    sections.forEach((section) => observer.observe(section))
+    return () => observer.disconnect()
+  }, [])
+
   useEffect(() => {
     const reduce = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (reduce) {

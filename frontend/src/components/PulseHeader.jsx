@@ -94,12 +94,24 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
   useEffect(() => {
     if (inline) return undefined
     const root = document.getElementById('root')
-    let last = root ? root.scrollTop : window.scrollY
+
+    /* Whichever element actually scrolls. #root is the app's scroll container on
+       paper, but a page can be laid out so the document scrolls instead, and a
+       listener on the wrong one sees nothing at all. Reading all three and taking
+       the largest costs nothing and cannot be wrong. */
+    const position = () =>
+      Math.max(
+        root ? root.scrollTop : 0,
+        window.scrollY || 0,
+        document.scrollingElement ? document.scrollingElement.scrollTop : 0,
+      )
+
+    let last = position()
     let frame = 0
 
     const read = () => {
       frame = 0
-      const now = root ? root.scrollTop : window.scrollY
+      const now = position()
       const delta = now - last
       // A few pixels of noise are not a direction; near the top it is always shown.
       if (now < 80) setHidden(false)
@@ -112,10 +124,13 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
       if (!frame) frame = window.requestAnimationFrame(read)
     }
 
+    // Capture, so a scroll inside any container is caught, not only the window's.
+    document.addEventListener('scroll', onScroll, { capture: true, passive: true })
     window.addEventListener('scroll', onScroll, { passive: true })
     root?.addEventListener('scroll', onScroll, { passive: true })
     return () => {
       if (frame) window.cancelAnimationFrame(frame)
+      document.removeEventListener('scroll', onScroll, { capture: true })
       window.removeEventListener('scroll', onScroll)
       root?.removeEventListener('scroll', onScroll)
     }
