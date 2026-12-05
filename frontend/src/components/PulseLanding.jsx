@@ -129,19 +129,25 @@ export default function PulseLanding() {
 
   return (
     <div className="lv">
-      <div className="lv-orbits" aria-hidden="true">
-        <div className="lv-flare" />
-        {ORBS.map(([className, color]) => (
-          <div key={className} className={`lv-orb ${className} is-${color}`} />
-        ))}
-        <div className="lv-veil" />
-      </div>
 
       <PulseHeader reloadOnBrand />
 
       <main className="lv-main">
         <div className="lv-shell">
           <section className="lv-hero" id="platform">
+            {/* The colour belongs to this section now. As a fixed layer it ran
+                under every section, and where the hero ended the light stopped at
+                an edge: a fade inside an element always ends at that element's
+                boundary. Contained here, the orbs fade out inside the hero and
+                nothing below can disagree with them. */}
+            <div className="lv-orbits" aria-hidden="true">
+              <div className="lv-flare" />
+              {ORBS.map(([className, color]) => (
+                <div key={className} className={`lv-orb ${className} is-${color}`} />
+              ))}
+              <div className="lv-veil" />
+            </div>
+
             <div className="lv-wordmark-wrap">
               <span className="lv-wordmark">CHRONOMARK</span>
             </div>
