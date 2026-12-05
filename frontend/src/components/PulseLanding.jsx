@@ -105,6 +105,14 @@ export default function PulseLanding() {
 
   return (
     <div className="lv">
+      {/* The colour sits under the whole page, never over a word of it. */}
+      <div className="lv-orbits" aria-hidden="true">
+        <div className="lv-flare" />
+        {ORBS.map(([className, color]) => (
+          <div key={className} className={`lv-orb ${className} is-${color}`} />
+        ))}
+        <div className="lv-veil" />
+      </div>
 
       <PulseHeader reloadOnBrand />
 
