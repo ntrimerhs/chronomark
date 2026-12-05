@@ -430,6 +430,15 @@
   /* Optically lower than the geometric middle: the eye reads a centred block as
      sitting high when the space above it is a bar and the space below is empty. */
   padding: 95px 20px 56px;
+  /* The orbs run the whole window, so without this the light stops dead where the
+     hero ends and the change of section reads as a seam under the box. The hero
+     fades into the page colour across its last stretch instead. */
+  background: linear-gradient(
+    180deg,
+    rgba(13, 13, 25, 0) 62%,
+    rgba(13, 13, 25, 0.55) 86%,
+    #0d0d19 100%
+  );
 }
 
 /* β”€β”€ wordmark β”€β”€ */
