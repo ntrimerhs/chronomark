@@ -41,6 +41,10 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
   const { session, enabled } = useAuth()
   const [dialog, setDialog] = useState(null)
   const [current, setCurrent] = useState('platform')
+  // The bar gets out of the way on the way down and comes back on the way up: a
+  // fixed bar over a long page otherwise sits on top of the words the reader is
+  // following. The inline bar (contact, legal pages) stays put, it is in flow.
+  const [hidden, setHidden] = useState(false)
   // Which page the bar is on, so the pill for that page can light up.
   const pathname = typeof window === 'undefined' ? '' : window.location.pathname
 
@@ -87,6 +91,36 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
     }
   }, [inline])
 
+  useEffect(() => {
+    if (inline) return undefined
+    const root = document.getElementById('root')
+    let last = root ? root.scrollTop : window.scrollY
+    let frame = 0
+
+    const read = () => {
+      frame = 0
+      const now = root ? root.scrollTop : window.scrollY
+      const delta = now - last
+      // A few pixels of noise are not a direction; near the top it is always shown.
+      if (now < 80) setHidden(false)
+      else if (delta > 6) setHidden(true)
+      else if (delta < -6) setHidden(false)
+      last = now
+    }
+
+    const onScroll = () => {
+      if (!frame) frame = window.requestAnimationFrame(read)
+    }
+
+    window.addEventListener('scroll', onScroll, { passive: true })
+    root?.addEventListener('scroll', onScroll, { passive: true })
+    return () => {
+      if (frame) window.cancelAnimationFrame(frame)
+      window.removeEventListener('scroll', onScroll)
+      root?.removeEventListener('scroll', onScroll)
+    }
+  }, [inline])
+
   const goTo = (event, id) => {
     const target = document.getElementById(id)
     // A section only exists on the landing page; from another page the pill has
@@ -106,7 +140,7 @@ export default function PulseHeader({ inline = false, reloadOnBrand = false }) {
 
   return (
     <>
-      <header className={`ph${inline ? ' is-inline' : ''}`}>
+      <header className={`ph${inline ? ' is-inline' : ''}${hidden && !inline ? ' is-hidden' : ''}`}>
         <div className="ph-inner">
           <div className="ph-brand-wrap">
             <a
