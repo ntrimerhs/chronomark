@@ -9,6 +9,7 @@ import {
   PanelLeft,
   PanelLeftClose,
   Paperclip,
+  Pause,
   Plus,
   Sparkles,
   Square,
@@ -1583,14 +1584,17 @@ export default function ChatHome() {
                       last one is on screen, instead of turning into Send while
                       the answer is still moving. */}
                   {busy || typing ? (
+                    /* A run is in flight: the same button, holding the answer
+                       still. Two bars say "pause" the way a media player does,
+                       which is what a reader means when they reach for it. */
                     <button
                       type="button"
                       className="ch-send is-stop"
                       onClick={stop}
-                      title="Stop the answer"
-                      aria-label="Stop the answer"
+                      title="Pause the answer"
+                      aria-label="Pause the answer"
                     >
-                      <Square size={13} fill="currentColor" />
+                      <Pause size={15} fill="currentColor" />
                     </button>
                   ) : (
                     <button
