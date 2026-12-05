@@ -198,6 +198,7 @@ export default function ChatHome() {
   const startedRef = useRef(0)
   // The request that is in flight, so the stop button can end it.
   const abortRef = useRef(null)
+  const jobRejectRef = useRef(null)
   const typeRef = useRef(null)
   const pollRef = useRef(null)
   const threadRef = useRef(null)
@@ -760,6 +761,15 @@ export default function ChatHome() {
   const waitForJob = useCallback(
     (jobId) =>
       new Promise((resolve, reject) => {
+        // Kept so Pause can end the wait: the interval only settled on completed
+        // or failed, so a run the reader stopped went on saying "Thinking".
+        jobRejectRef.current = (reason) => {
+          if (pollRef.current) {
+            window.clearInterval(pollRef.current)
+            pollRef.current = null
+          }
+          reject(reason || new Error('cancelled'))
+        }
         pollRef.current = window.setInterval(async () => {
           try {
             const { data } = await axios.get(`${API_BASE_URL}/upload-status/${jobId}`, {
@@ -770,10 +780,12 @@ export default function ChatHome() {
             if (data.status === 'completed') {
               window.clearInterval(pollRef.current)
               pollRef.current = null
+              jobRejectRef.current = null
               resolve(data)
             } else if (data.status === 'failed') {
               window.clearInterval(pollRef.current)
               pollRef.current = null
+              jobRejectRef.current = null
               reject(new Error(data.error || 'Processing failed.'))
             }
           } catch (pollError) {
@@ -926,8 +938,14 @@ export default function ChatHome() {
   const stop = useCallback(() => {
     abortRef.current?.abort()
     abortRef.current = null
+    // A job in the background (a YouTube import, an upload being read) is not
+    // reachable by the abort signal: it is a poll, and it has to be told.
+    jobRejectRef.current?.(new Error('cancelled'))
+    jobRejectRef.current = null
     typeRef.current?.stop?.()
     setBusy(false)
+    setProgress(0)
+    setStatus('')
   }, [])
 
   /* An abort is not an error: the reader asked for it. */
@@ -935,7 +953,8 @@ export default function ChatHome() {
     return (
       error?.code === 'ERR_CANCELED' ||
       error?.name === 'CanceledError' ||
-      error?.name === 'AbortError'
+      error?.name === 'AbortError' ||
+      error?.message === 'cancelled'
     )
   }
 
